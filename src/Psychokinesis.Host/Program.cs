@@ -4,6 +4,7 @@ using Psychokinesis.Engine;
 
 var root = Path.Combine(AppContext.BaseDirectory, "data");
 using var engine = new Engine(root);
+using var metadataStore = new FasterMetadataStore(Path.Combine(root, "hot"));
 var plugins = new IReversePlugin[] { new UeJmapPlugin(engine) };
 
 string? line;
@@ -31,13 +32,20 @@ object Dispatch(string method, JsonObject? p) => method switch
         new { name = "analysis/unload", description = "Unload a slice, optionally persisting it", inputSchema = new { type = "object" } },
         new { name = "plugin/ue-jmap/import", description = "Import UE reflection jmap metadata", inputSchema = new { type = "object" } }
     } },
-    "analysis/open" => engine.Open(p!["path"]!.GetValue<string>(), p["isa"]?.GetValue<string>() ?? "amd64", p["offset"]?.GetValue<ulong>() ?? 0, p["length"]?.GetValue<int>() ?? 4096),
+    "analysis/open" => OpenSlice(p, engine, metadataStore),
     "analysis/disassemble" => engine.Disassemble(p!["handle"]!.GetValue<string>()),
     "analysis/summary" => engine.Summary(p!["handle"]!.GetValue<string>()) ?? throw new KeyNotFoundException("unknown handle"),
     "analysis/unload" => engine.Unload(p!["handle"]!.GetValue<string>(), p["persist"]?.GetValue<bool>() ?? true),
     "plugin/ue-jmap/import" => plugins[0].Run(p!["path"]!.GetValue<string>()),
     _ => throw new NotSupportedException($"Unknown method: {method}")
 };
+
+static object OpenSlice(JsonObject? p, Engine engine, FasterMetadataStore metadata)
+{
+    var slice = engine.Open(p!["path"]!.GetValue<string>(), p["isa"]?.GetValue<string>() ?? "amd64", p["offset"]?.GetValue<ulong>() ?? 0, p["length"]?.GetValue<int>() ?? 4096);
+    metadata.Put(slice.Handle.GetHashCode(), slice.Summary);
+    return slice;
+}
 
 static void Write(JsonNode? id, object? result, object? error)
 {

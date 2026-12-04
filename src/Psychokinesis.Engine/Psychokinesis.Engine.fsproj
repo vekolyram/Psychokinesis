@@ -7,7 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="B2R2.FrontEnd.API" Version="0.10.1" />
-    <PackageReference Include="FASTER.core" Version="1.0.0" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Engine.fs" />

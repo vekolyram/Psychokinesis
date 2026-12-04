@@ -7,5 +7,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Psychokinesis.Engine\Psychokinesis.Engine.fsproj" />
+    <PackageReference Include="Microsoft.FASTER.Core" Version="2.6.5" />
   </ItemGroup>
 </Project>
