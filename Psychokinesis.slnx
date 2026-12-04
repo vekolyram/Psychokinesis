@@ -1,0 +1,6 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Psychokinesis.Engine/Psychokinesis.Engine.fsproj" />
+    <Project Path="src/Psychokinesis.Host/Psychokinesis.Host.csproj" />
+  </Folder>
+</Solution>

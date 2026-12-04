@@ -1,0 +1,1500 @@
+{
+  "version": 4,
+  "targets": {
+    "net10.0": {
+      "B2R2.BinIR/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.Core": "0.10.1",
+          "FParsec": "1.1.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.BinIR.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.BinIR.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.Core/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.Core.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.Core.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.API/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.ARM32": "0.10.1",
+          "B2R2.FrontEnd.ARM64": "0.10.1",
+          "B2R2.FrontEnd.AVR": "0.10.1",
+          "B2R2.FrontEnd.BinFile": "0.10.1",
+          "B2R2.FrontEnd.CIL": "0.10.1",
+          "B2R2.FrontEnd.EVM": "0.10.1",
+          "B2R2.FrontEnd.Intel": "0.10.1",
+          "B2R2.FrontEnd.MIPS": "0.10.1",
+          "B2R2.FrontEnd.PARISC": "0.10.1",
+          "B2R2.FrontEnd.PPC32": "0.10.1",
+          "B2R2.FrontEnd.Python": "0.10.1",
+          "B2R2.FrontEnd.RISCV64": "0.10.1",
+          "B2R2.FrontEnd.S390": "0.10.1",
+          "B2R2.FrontEnd.SH4": "0.10.1",
+          "B2R2.FrontEnd.SPARC": "0.10.1",
+          "B2R2.FrontEnd.TMS320C6000": "0.10.1",
+          "B2R2.FrontEnd.WASM": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.API.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.API.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.ARM32/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinFile": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.ARM32.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.ARM32.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.ARM64/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.ARM64.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.ARM64.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.AVR/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.AVR.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.AVR.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.BinFile/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.BinFile.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.BinFile.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.BinLifter/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.BinLifter.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.BinLifter.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.CIL/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.CIL.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.CIL.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.EVM/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.EVM.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.EVM.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.Intel/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.Intel.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.Intel.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.MIPS/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.MIPS.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.MIPS.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.PARISC/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.PARISC.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.PARISC.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.PPC32/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.PPC32.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.PPC32.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.Python/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinFile": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.Python.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.Python.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.Registers/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.Core": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.Registers.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.Registers.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.RISCV64/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.RISCV64.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.RISCV64.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.S390/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.S390.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.S390.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.SH4/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.SH4.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.SH4.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.SPARC/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.SPARC.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.SPARC.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.TMS320C6000/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "B2R2.FrontEnd.Registers": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.TMS320C6000.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.TMS320C6000.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "B2R2.FrontEnd.WASM/0.10.1": {
+        "type": "package",
+        "dependencies": {
+          "B2R2.BinIR": "0.10.1",
+          "B2R2.Core": "0.10.1",
+          "B2R2.FrontEnd.BinLifter": "0.10.1",
+          "FSharp.Core": "10.1.300"
+        },
+        "compile": {
+          "lib/net10.0/B2R2.FrontEnd.WASM.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/net10.0/B2R2.FrontEnd.WASM.dll": {
+            "related": ".xml"
+          }
+        }
+      },
+      "FASTER.core/1.0.0": {
+        "type": "package",
+        "dependencies": {
+          "Microsoft.CodeAnalysis.CSharp.Scripting": "2.8.2"
+        },
+        "compile": {
+          "lib/netstandard2.0/FASTER.core.dll": {
+            "related": ".deps.json"
+          },
+          "lib/netstandard2.0/adv-file-ops.dll": {},
+          "lib/netstandard2.0/readtsc.dll": {}
+        },
+        "runtime": {
+          "lib/netstandard2.0/FASTER.core.dll": {
+            "related": ".deps.json"
+          },
+          "lib/netstandard2.0/adv-file-ops.dll": {},
+          "lib/netstandard2.0/readtsc.dll": {}
+        }
+      },
+      "FParsec/1.1.1": {
+        "type": "package",
+        "dependencies": {
+          "FSharp.Core": "4.3.4"
+        },
+        "compile": {
+          "lib/netstandard2.0/FParsec.dll": {
+            "related": ".pdb;.xml"
+          },
+          "lib/netstandard2.0/FParsecCS.dll": {
+            "related": ".pdb;.xml"
+          }
+        },
+        "runtime": {
+          "lib/netstandard2.0/FParsec.dll": {
+            "related": ".pdb;.xml"
+          },
+          "lib/netstandard2.0/FParsecCS.dll": {
+            "related": ".pdb;.xml"
+          }
+        }
+      },
+      "FSharp.Core/10.1.402": {
+        "type": "package",
+        "compile": {
+          "lib/netstandard2.1/FSharp.Core.dll": {
+            "related": ".xml"
+          }
+        },
+        "runtime": {
+          "lib/netstandard2.1/FSharp.Core.dll": {
+            "related": ".xml"
+          }
+        },
+        "resource": {
+          "lib/netstandard2.1/cs/FSharp.Core.resources.dll": {
+            "locale": "cs"
+          },
+          "lib/netstandard2.1/de/FSharp.Core.resources.dll": {
+            "locale": "de"
+          },
+          "lib/netstandard2.1/es/FSharp.Core.resources.dll": {
+            "locale": "es"
+          },
+          "lib/netstandard2.1/fr/FSharp.Core.resources.dll": {
+            "locale": "fr"
+          },
+          "lib/netstandard2.1/it/FSharp.Core.resources.dll": {
+            "locale": "it"
+          },
+          "lib/netstandard2.1/ja/FSharp.Core.resources.dll": {
+            "locale": "ja"
+          },
+          "lib/netstandard2.1/ko/FSharp.Core.resources.dll": {
+            "locale": "ko"
+          },
+          "lib/netstandard2.1/pl/FSharp.Core.resources.dll": {
+            "locale": "pl"
+          },
+          "lib/netstandard2.1/pt-BR/FSharp.Core.resources.dll": {
+            "locale": "pt-BR"
+          },
+          "lib/netstandard2.1/ru/FSharp.Core.resources.dll": {
+            "locale": "ru"
+          },
+          "lib/netstandard2.1/tr/FSharp.Core.resources.dll": {
+            "locale": "tr"
+          },
+          "lib/netstandard2.1/zh-Hans/FSharp.Core.resources.dll": {
+            "locale": "zh-Hans"
+          },
+          "lib/netstandard2.1/zh-Hant/FSharp.Core.resources.dll": {
+            "locale": "zh-Hant"
+          }
+        }
+      },
+      "Microsoft.CodeAnalysis.Analyzers/1.1.0": {
+        "type": "package"
+      },
+      "Microsoft.CodeAnalysis.Common/2.8.2": {
+        "type": "package",
+        "dependencies": {
+          "Microsoft.CodeAnalysis.Analyzers": "1.1.0"
+        },
+        "compile": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.dll": {
+            "related": ".pdb;.xml"
+          }
+        },
+        "runtime": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.dll": {
+            "related": ".pdb;.xml"
+          }
+        }
+      },
+      "Microsoft.CodeAnalysis.CSharp/2.8.2": {
+        "type": "package",
+        "dependencies": {
+          "Microsoft.CodeAnalysis.Common": "[2.8.2]"
+        },
+        "compile": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.dll": {
+            "related": ".pdb;.xml"
+          }
+        },
+        "runtime": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.dll": {
+            "related": ".pdb;.xml"
+          }
+        }
+      },
+      "Microsoft.CodeAnalysis.CSharp.Scripting/2.8.2": {
+        "type": "package",
+        "dependencies": {
+          "Microsoft.CodeAnalysis.CSharp": "[2.8.2]",
+          "Microsoft.CodeAnalysis.Scripting.Common": "[2.8.2]"
+        },
+        "compile": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.Scripting.dll": {
+            "related": ".pdb;.xml"
+          }
+        },
+        "runtime": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.Scripting.dll": {
+            "related": ".pdb;.xml"
+          }
+        }
+      },
+      "Microsoft.CodeAnalysis.Scripting.Common/2.8.2": {
+        "type": "package",
+        "dependencies": {
+          "Microsoft.CodeAnalysis.Common": "[2.8.2]"
+        },
+        "compile": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.Scripting.dll": {
+            "related": ".pdb;.xml"
+          }
+        },
+        "runtime": {
+          "lib/netstandard1.3/Microsoft.CodeAnalysis.Scripting.dll": {
+            "related": ".pdb;.xml"
+          }
+        }
+      },
+      "Psychokinesis.Engine/1.0.0": {
+        "type": "project",
+        "framework": ".NETCoreApp,Version=v10.0",
+        "dependencies": {
+          "B2R2.FrontEnd.API": "0.10.1",
+          "FASTER.core": "1.0.0",
+          "FSharp.Core": "10.1.402"
+        },
+        "compile": {
+          "bin/placeholder/Psychokinesis.Engine.dll": {}
+        },
+        "runtime": {
+          "bin/placeholder/Psychokinesis.Engine.dll": {}
+        }
+      }
+    }
+  },
+  "libraries": {
+    "B2R2.BinIR/0.10.1": {
+      "sha512": "TNe1BE6iVf3F3azHB//bt8KzekN6edXRnJO5S1oM00tzI5Svanb5UIqPXUFtwnkP9l2rRRGwYPcND816R6EnDQ==",
+      "type": "package",
+      "path": "b2r2.binir/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.binir.0.10.1.nupkg.sha512",
+        "b2r2.binir.nuspec",
+        "lib/net10.0/B2R2.BinIR.dll",
+        "lib/net10.0/B2R2.BinIR.xml"
+      ]
+    },
+    "B2R2.Core/0.10.1": {
+      "sha512": "qNIoF0Lq4pAzPD4T6HnrHUwvbVgz0ZkiqMAdJ3gJSgyPZl0LhoXHmc4cD1AiktbHWKj15Uva4Y3KyuSBj7jSUQ==",
+      "type": "package",
+      "path": "b2r2.core/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.core.0.10.1.nupkg.sha512",
+        "b2r2.core.nuspec",
+        "lib/net10.0/B2R2.Core.dll",
+        "lib/net10.0/B2R2.Core.xml"
+      ]
+    },
+    "B2R2.FrontEnd.API/0.10.1": {
+      "sha512": "y7cQFwJTJs5+WiCa5SPK+BnRMGUL33+NNRILdS2SaLWRkEz/hMvQkgKSlLf6huxR+gdKSi9R/ZPdDPIXtLJs2w==",
+      "type": "package",
+      "path": "b2r2.frontend.api/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.api.0.10.1.nupkg.sha512",
+        "b2r2.frontend.api.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.API.dll",
+        "lib/net10.0/B2R2.FrontEnd.API.xml"
+      ]
+    },
+    "B2R2.FrontEnd.ARM32/0.10.1": {
+      "sha512": "tNb6c4IlX0r/aF2JWrcOjb6GKtanbf32PnTXd6DcmjyF+oRU4eeGYM+VFTLmQD7beukkTqk4EwHmL3TDWLxAuQ==",
+      "type": "package",
+      "path": "b2r2.frontend.arm32/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.arm32.0.10.1.nupkg.sha512",
+        "b2r2.frontend.arm32.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.ARM32.dll",
+        "lib/net10.0/B2R2.FrontEnd.ARM32.xml"
+      ]
+    },
+    "B2R2.FrontEnd.ARM64/0.10.1": {
+      "sha512": "D1kuJtiQ9ZYB/0ANfxYw+S3mUMcWRmngZefzgEbtvcvJBTZqacMhR3ABZWk5BXzUlc252bXeiNaReixcD7eBkw==",
+      "type": "package",
+      "path": "b2r2.frontend.arm64/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.arm64.0.10.1.nupkg.sha512",
+        "b2r2.frontend.arm64.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.ARM64.dll",
+        "lib/net10.0/B2R2.FrontEnd.ARM64.xml"
+      ]
+    },
+    "B2R2.FrontEnd.AVR/0.10.1": {
+      "sha512": "85u39C61hMKLd+i4E8wrCZ77Jb9vKKxLSGpSchJwGUIN381nYlf1vzk/mi1kB4zJwUKRzp1BtMswlSjDC6BLTQ==",
+      "type": "package",
+      "path": "b2r2.frontend.avr/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.avr.0.10.1.nupkg.sha512",
+        "b2r2.frontend.avr.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.AVR.dll",
+        "lib/net10.0/B2R2.FrontEnd.AVR.xml"
+      ]
+    },
+    "B2R2.FrontEnd.BinFile/0.10.1": {
+      "sha512": "s2qRhtt3Fb3t/8/x6fmjkW/3c0r1Ki+XZVYR8u5hrqFZLDYXDNvukUGwGwXxTEVnGUs86j+Uruj2oywqyMYetA==",
+      "type": "package",
+      "path": "b2r2.frontend.binfile/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.binfile.0.10.1.nupkg.sha512",
+        "b2r2.frontend.binfile.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.BinFile.dll",
+        "lib/net10.0/B2R2.FrontEnd.BinFile.xml"
+      ]
+    },
+    "B2R2.FrontEnd.BinLifter/0.10.1": {
+      "sha512": "VAqGTe7jaZ9Zmq2p0+66R4rado6rqnfrIO9DvvGr2AiZUOSjtZOnrhBp7dFL246sLSKC10h42/Z8Z3RCz7iQLQ==",
+      "type": "package",
+      "path": "b2r2.frontend.binlifter/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.binlifter.0.10.1.nupkg.sha512",
+        "b2r2.frontend.binlifter.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.BinLifter.dll",
+        "lib/net10.0/B2R2.FrontEnd.BinLifter.xml"
+      ]
+    },
+    "B2R2.FrontEnd.CIL/0.10.1": {
+      "sha512": "O8BS15jxBkU8K9uQJNdJHql84xHi9wuWjVRvCh8N0RtG1Ho0AxGeNI9QfS9NnGi3TLOA9Md39onSLM7fRqcHmg==",
+      "type": "package",
+      "path": "b2r2.frontend.cil/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.cil.0.10.1.nupkg.sha512",
+        "b2r2.frontend.cil.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.CIL.dll",
+        "lib/net10.0/B2R2.FrontEnd.CIL.xml"
+      ]
+    },
+    "B2R2.FrontEnd.EVM/0.10.1": {
+      "sha512": "PR0pNXk3vkvu4/qiY/J/MmkcOLF5AkPy9vebmvhUi30uvz5oRysQWdwzMo/Xs146EXLVDDzoDIPGF+r6z7MPbQ==",
+      "type": "package",
+      "path": "b2r2.frontend.evm/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.evm.0.10.1.nupkg.sha512",
+        "b2r2.frontend.evm.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.EVM.dll",
+        "lib/net10.0/B2R2.FrontEnd.EVM.xml"
+      ]
+    },
+    "B2R2.FrontEnd.Intel/0.10.1": {
+      "sha512": "STPFuc1sxEynPDj8ADLId6uLNJsEwz9OIiURF0NdYmxU9ZBGQ1B1GhCsIYJY+QlZJ8metmtJvwX22rOK69kUiA==",
+      "type": "package",
+      "path": "b2r2.frontend.intel/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.intel.0.10.1.nupkg.sha512",
+        "b2r2.frontend.intel.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.Intel.dll",
+        "lib/net10.0/B2R2.FrontEnd.Intel.xml"
+      ]
+    },
+    "B2R2.FrontEnd.MIPS/0.10.1": {
+      "sha512": "K7LhdceEspT9UgB9HtMbpyz7mAdcs4qxRlD0yvlzeIYpJ5CIM2/dBsjKcMc9gb8+PlGo1P6aXD4awOcP2rxh2A==",
+      "type": "package",
+      "path": "b2r2.frontend.mips/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.mips.0.10.1.nupkg.sha512",
+        "b2r2.frontend.mips.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.MIPS.dll",
+        "lib/net10.0/B2R2.FrontEnd.MIPS.xml"
+      ]
+    },
+    "B2R2.FrontEnd.PARISC/0.10.1": {
+      "sha512": "4gATOxeXXXI+J3sBXMuL1f76/L67QTMvMtpq6iq1u4Ia+Co1zIoljC2EFEioJU7nwgtiFn1SMzk6UeSM5UnFaQ==",
+      "type": "package",
+      "path": "b2r2.frontend.parisc/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.parisc.0.10.1.nupkg.sha512",
+        "b2r2.frontend.parisc.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.PARISC.dll",
+        "lib/net10.0/B2R2.FrontEnd.PARISC.xml"
+      ]
+    },
+    "B2R2.FrontEnd.PPC32/0.10.1": {
+      "sha512": "vDfXNAGyh7sTz+ere+8Gb5RHxUotTDCw3R7lTW5tsJCFIt9RX/nxF/ZnRgqQ05gVXShHVdL3XHvIR36754f64A==",
+      "type": "package",
+      "path": "b2r2.frontend.ppc32/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.ppc32.0.10.1.nupkg.sha512",
+        "b2r2.frontend.ppc32.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.PPC32.dll",
+        "lib/net10.0/B2R2.FrontEnd.PPC32.xml"
+      ]
+    },
+    "B2R2.FrontEnd.Python/0.10.1": {
+      "sha512": "+DAJr721WRheoh87DGoCTI3Uzo4aLYX0F/xQ3YAudDE2t97kxxNehhpxIk9y9460k8BQ46QA8M0YNYfZrX12Fw==",
+      "type": "package",
+      "path": "b2r2.frontend.python/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.python.0.10.1.nupkg.sha512",
+        "b2r2.frontend.python.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.Python.dll",
+        "lib/net10.0/B2R2.FrontEnd.Python.xml"
+      ]
+    },
+    "B2R2.FrontEnd.Registers/0.10.1": {
+      "sha512": "EZ19CMmAfkQpyo3VyAia5iw9+63698RMEOB4iheUf5ASdJge7g9gSVWyH8++UBXg3D/C9eVWomugfVFobBdeDw==",
+      "type": "package",
+      "path": "b2r2.frontend.registers/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.registers.0.10.1.nupkg.sha512",
+        "b2r2.frontend.registers.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.Registers.dll",
+        "lib/net10.0/B2R2.FrontEnd.Registers.xml"
+      ]
+    },
+    "B2R2.FrontEnd.RISCV64/0.10.1": {
+      "sha512": "+vdfuaNbToEzEUTyTOYE4hHYmAmisp7lak1LeHtzkWd/+6RxJsOWtqRAj2TDftEB9C0jnUPw7gZRWGHS9xcHZg==",
+      "type": "package",
+      "path": "b2r2.frontend.riscv64/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.riscv64.0.10.1.nupkg.sha512",
+        "b2r2.frontend.riscv64.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.RISCV64.dll",
+        "lib/net10.0/B2R2.FrontEnd.RISCV64.xml"
+      ]
+    },
+    "B2R2.FrontEnd.S390/0.10.1": {
+      "sha512": "Vo9cliDabpqi6ynqh4Umn2/7MWdf1ZZ78SQeu9gaVX/vNKigrdnSzbO5VsVTRJZYV6coCBEQE4i5wZ6Kf1+vxA==",
+      "type": "package",
+      "path": "b2r2.frontend.s390/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.s390.0.10.1.nupkg.sha512",
+        "b2r2.frontend.s390.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.S390.dll",
+        "lib/net10.0/B2R2.FrontEnd.S390.xml"
+      ]
+    },
+    "B2R2.FrontEnd.SH4/0.10.1": {
+      "sha512": "o3SeE7neOINqoo1ewv3UVBKjSX0d7LwPQaqK2PN9lTkoTl1nptQ/CyPeBU2mBJKjtP1BRtOcTT9WBoD/4ZIlGg==",
+      "type": "package",
+      "path": "b2r2.frontend.sh4/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.sh4.0.10.1.nupkg.sha512",
+        "b2r2.frontend.sh4.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.SH4.dll",
+        "lib/net10.0/B2R2.FrontEnd.SH4.xml"
+      ]
+    },
+    "B2R2.FrontEnd.SPARC/0.10.1": {
+      "sha512": "RBNF7cS4OrrRHNmyxrZSMlqlkP37O10/0TIWWv3uYiJYiP8Zjt8bvndGXoPYrcksVZp98v9pf+g5vwbbV4VYsQ==",
+      "type": "package",
+      "path": "b2r2.frontend.sparc/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.sparc.0.10.1.nupkg.sha512",
+        "b2r2.frontend.sparc.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.SPARC.dll",
+        "lib/net10.0/B2R2.FrontEnd.SPARC.xml"
+      ]
+    },
+    "B2R2.FrontEnd.TMS320C6000/0.10.1": {
+      "sha512": "H/rNBjpVTJ7IuM9XMNK3YVJymbgLRX4FJj99C5Iqc1eQ7//7k9ZV8KIzW5KuG+PvLhf2pvEAZnXVDruUp0znpw==",
+      "type": "package",
+      "path": "b2r2.frontend.tms320c6000/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.tms320c6000.0.10.1.nupkg.sha512",
+        "b2r2.frontend.tms320c6000.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.TMS320C6000.dll",
+        "lib/net10.0/B2R2.FrontEnd.TMS320C6000.xml"
+      ]
+    },
+    "B2R2.FrontEnd.WASM/0.10.1": {
+      "sha512": "KaFINATSxVd/9+8ZnjacV/NsGHqWdqpF3Mx68BR81mOFsh4oUYbFQluVInybj0d4b4tUeBeNHbLR0qHvCssjKw==",
+      "type": "package",
+      "path": "b2r2.frontend.wasm/0.10.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "LICENSE.md",
+        "README.md",
+        "b2r2-240x240.png",
+        "b2r2.frontend.wasm.0.10.1.nupkg.sha512",
+        "b2r2.frontend.wasm.nuspec",
+        "lib/net10.0/B2R2.FrontEnd.WASM.dll",
+        "lib/net10.0/B2R2.FrontEnd.WASM.xml"
+      ]
+    },
+    "FASTER.core/1.0.0": {
+      "sha512": "2+KbT9H0/fc9yZ5/zhRsBOfpEPZ56g60OILyciIHEEzt6FsvI7VqYZC1qjg36sxE7Lxq/XjKmEO9XHxr/WUE9g==",
+      "type": "package",
+      "path": "faster.core/1.0.0",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "faster.core.1.0.0.nupkg.sha512",
+        "faster.core.nuspec",
+        "lib/net46/FASTER.core.dll",
+        "lib/net46/adv-file-ops.dll",
+        "lib/net46/readtsc.dll",
+        "lib/netstandard2.0/FASTER.core.deps.json",
+        "lib/netstandard2.0/FASTER.core.dll",
+        "lib/netstandard2.0/adv-file-ops.dll",
+        "lib/netstandard2.0/readtsc.dll"
+      ]
+    },
+    "FParsec/1.1.1": {
+      "sha512": "Wdjf/gCNLEwd+0nUCDh9jAIIcKGwfhRramySTnTcVVgNC6i4Vp5aJklUJJfvFkEZMYNZEDGcI8pCa36/TmwmSg==",
+      "type": "package",
+      "path": "fparsec/1.1.1",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "fparsec.1.1.1.nupkg.sha512",
+        "fparsec.nuspec",
+        "lib/net45/FParsec.dll",
+        "lib/net45/FParsec.pdb",
+        "lib/net45/FParsec.xml",
+        "lib/net45/FParsecCS.dll",
+        "lib/net45/FParsecCS.pdb",
+        "lib/net45/FParsecCS.xml",
+        "lib/netstandard2.0/FParsec.dll",
+        "lib/netstandard2.0/FParsec.pdb",
+        "lib/netstandard2.0/FParsec.xml",
+        "lib/netstandard2.0/FParsecCS.dll",
+        "lib/netstandard2.0/FParsecCS.pdb",
+        "lib/netstandard2.0/FParsecCS.xml"
+      ]
+    },
+    "FSharp.Core/10.1.402": {
+      "sha512": "kfttzFL9uArPkhlhvoH99RZOOFpJnxOAZkGLqgfG+Wnc4FO2L+HnwradMgX1ubMjzhajuNzPTTcW1Yk8D1rGEg==",
+      "type": "package",
+      "path": "fsharp.core/10.1.402",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "Icon.png",
+        "fsharp.core.10.1.402.nupkg.sha512",
+        "fsharp.core.nuspec",
+        "lib/netstandard2.0/FSharp.Core.dll",
+        "lib/netstandard2.0/FSharp.Core.xml",
+        "lib/netstandard2.0/cs/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/de/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/es/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/fr/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/it/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/ja/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/ko/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/pl/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/pt-BR/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/ru/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/tr/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/zh-Hans/FSharp.Core.resources.dll",
+        "lib/netstandard2.0/zh-Hant/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/FSharp.Core.dll",
+        "lib/netstandard2.1/FSharp.Core.xml",
+        "lib/netstandard2.1/cs/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/de/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/es/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/fr/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/it/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/ja/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/ko/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/pl/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/pt-BR/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/ru/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/tr/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/zh-Hans/FSharp.Core.resources.dll",
+        "lib/netstandard2.1/zh-Hant/FSharp.Core.resources.dll"
+      ]
+    },
+    "Microsoft.CodeAnalysis.Analyzers/1.1.0": {
+      "sha512": "HS3iRWZKcUw/8eZ/08GXKY2Bn7xNzQPzf8gRPHGSowX7u7XXu9i9YEaBeBNKUXWfI7qjvT2zXtLUvbN0hds8vg==",
+      "type": "package",
+      "path": "microsoft.codeanalysis.analyzers/1.1.0",
+      "hasTools": true,
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "ThirdPartyNotices.rtf",
+        "analyzers/dotnet/cs/Microsoft.CodeAnalysis.Analyzers.dll",
+        "analyzers/dotnet/cs/Microsoft.CodeAnalysis.CSharp.Analyzers.dll",
+        "analyzers/dotnet/vb/Microsoft.CodeAnalysis.Analyzers.dll",
+        "analyzers/dotnet/vb/Microsoft.CodeAnalysis.VisualBasic.Analyzers.dll",
+        "microsoft.codeanalysis.analyzers.1.1.0.nupkg.sha512",
+        "microsoft.codeanalysis.analyzers.nuspec",
+        "tools/install.ps1",
+        "tools/uninstall.ps1"
+      ]
+    },
+    "Microsoft.CodeAnalysis.Common/2.8.2": {
+      "sha512": "uLapAJpZbMdxGBYxlwicXEfpfbn5Uoxe+yQn93BbUhtsTyz+En1IE7Z/BiYc64rXNfsxUNcdCfwV8m6NQUXimQ==",
+      "type": "package",
+      "path": "microsoft.codeanalysis.common/2.8.2",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.dll",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.pdb",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.xml",
+        "microsoft.codeanalysis.common.2.8.2.nupkg.sha512",
+        "microsoft.codeanalysis.common.nuspec"
+      ]
+    },
+    "Microsoft.CodeAnalysis.CSharp/2.8.2": {
+      "sha512": "cDoBPiUHJla7Z4xwPFwnFcBHDWsF/MZa/45cpoI8Js0R3HxIRxwMVLnuPC1MeGuz3hmj6sIaQtajKzp1zkrumQ==",
+      "type": "package",
+      "path": "microsoft.codeanalysis.csharp/2.8.2",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.dll",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.pdb",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.xml",
+        "microsoft.codeanalysis.csharp.2.8.2.nupkg.sha512",
+        "microsoft.codeanalysis.csharp.nuspec"
+      ]
+    },
+    "Microsoft.CodeAnalysis.CSharp.Scripting/2.8.2": {
+      "sha512": "CFnzQibCaDc9m+3QewEo0WMJvoMwRci75tCgWH/Zgv+asaZrNbZfBl2bPSU9uXAaGvhGZ5d9LJx6SBhXvncM9g==",
+      "type": "package",
+      "path": "microsoft.codeanalysis.csharp.scripting/2.8.2",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.Scripting.dll",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.Scripting.pdb",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.CSharp.Scripting.xml",
+        "microsoft.codeanalysis.csharp.scripting.2.8.2.nupkg.sha512",
+        "microsoft.codeanalysis.csharp.scripting.nuspec"
+      ]
+    },
+    "Microsoft.CodeAnalysis.Scripting.Common/2.8.2": {
+      "sha512": "Cq3WH312PNFasjf6K5hN6yU+jwvEjwAzgWa6OCttpHhKhr8KFPS4rEU5cU8dlzv8df8fbR38vwggkA9SR+XX1g==",
+      "type": "package",
+      "path": "microsoft.codeanalysis.scripting.common/2.8.2",
+      "files": [
+        ".nupkg.metadata",
+        ".signature.p7s",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.Scripting.dll",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.Scripting.pdb",
+        "lib/netstandard1.3/Microsoft.CodeAnalysis.Scripting.xml",
+        "microsoft.codeanalysis.scripting.common.2.8.2.nupkg.sha512",
+        "microsoft.codeanalysis.scripting.common.nuspec"
+      ]
+    },
+    "Psychokinesis.Engine/1.0.0": {
+      "type": "project",
+      "path": "../Psychokinesis.Engine/Psychokinesis.Engine.fsproj",
+      "msbuildProject": "../Psychokinesis.Engine/Psychokinesis.Engine.fsproj"
+    }
+  },
+  "projectFileDependencyGroups": {
+    "net10.0": [
+      "Psychokinesis.Engine >= 1.0.0"
+    ]
+  },
+  "packageFolders": {
+    "C:\\Users\\ASUS\\.nuget\\packages\\": {},
+    "D:\\ms vside\\NuGetPackages": {}
+  },
+  "project": {
+    "version": "1.0.0",
+    "restore": {
+      "projectUniqueName": "D:\\files\\projects\\codex\\Psychokinesis\\src\\Psychokinesis.Host\\Psychokinesis.Host.csproj",
+      "projectName": "Psychokinesis.Host",
+      "projectPath": "D:\\files\\projects\\codex\\Psychokinesis\\src\\Psychokinesis.Host\\Psychokinesis.Host.csproj",
+      "packagesPath": "C:\\Users\\ASUS\\.nuget\\packages\\",
+      "outputPath": "D:\\files\\projects\\codex\\Psychokinesis\\src\\Psychokinesis.Host\\obj\\",
+      "projectStyle": "PackageReference",
+      "fallbackFolders": [
+        "D:\\ms vside\\NuGetPackages"
+      ],
+      "configFilePaths": [
+        "C:\\Users\\ASUS\\AppData\\Roaming\\NuGet\\NuGet.Config",
+        "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.FallbackLocation.config",
+        "C:\\Program Files (x86)\\NuGet\\Config\\Microsoft.VisualStudio.Offline.config"
+      ],
+      "originalTargetFrameworks": [
+        "net10.0"
+      ],
+      "sources": {
+        "C:\\Program Files (x86)\\Microsoft SDKs\\NuGetPackages\\": {},
+        "C:\\Program Files\\dotnet\\library-packs": {},
+        "https://api.nuget.org/v3/index.json": {}
+      },
+      "frameworks": {
+        "net10.0": {
+          "framework": "net10.0",
+          "targetAlias": "net10.0",
+          "projectReferences": {
+            "D:\\files\\projects\\codex\\Psychokinesis\\src\\Psychokinesis.Engine\\Psychokinesis.Engine.fsproj": {
+              "projectPath": "D:\\files\\projects\\codex\\Psychokinesis\\src\\Psychokinesis.Engine\\Psychokinesis.Engine.fsproj"
+            }
+          }
+        }
+      },
+      "warningProperties": {
+        "warnAsError": [
+          "NU1605"
+        ]
+      },
+      "restoreAuditProperties": {
+        "enableAudit": "true",
+        "auditLevel": "low",
+        "auditMode": "all"
+      },
+      "SdkAnalysisLevel": "10.0.400"
+    },
+    "frameworks": {
+      "net10.0": {
+        "framework": "net10.0",
+        "targetAlias": "net10.0",
+        "imports": [
+          "net461",
+          "net462",
+          "net47",
+          "net471",
+          "net472",
+          "net48",
+          "net481"
+        ],
+        "assetTargetFallback": true,
+        "warn": true,
+        "frameworkReferences": {
+          "Microsoft.NETCore.App": {
+            "privateAssets": "all"
+          }
+        },
+        "runtimeIdentifierGraphPath": "C:\\Program Files\\dotnet\\sdk\\10.0.402/PortableRuntimeIdentifierGraph.json",
+        "packagesToPrune": {
+          "Microsoft.CSharp": "(,4.7.32767]",
+          "Microsoft.VisualBasic": "(,10.4.32767]",
+          "Microsoft.Win32.Primitives": "(,4.3.32767]",
+          "Microsoft.Win32.Registry": "(,5.0.32767]",
+          "runtime.any.System.Collections": "(,4.3.32767]",
+          "runtime.any.System.Diagnostics.Tools": "(,4.3.32767]",
+          "runtime.any.System.Diagnostics.Tracing": "(,4.3.32767]",
+          "runtime.any.System.Globalization": "(,4.3.32767]",
+          "runtime.any.System.Globalization.Calendars": "(,4.3.32767]",
+          "runtime.any.System.IO": "(,4.3.32767]",
+          "runtime.any.System.Reflection": "(,4.3.32767]",
+          "runtime.any.System.Reflection.Extensions": "(,4.3.32767]",
+          "runtime.any.System.Reflection.Primitives": "(,4.3.32767]",
+          "runtime.any.System.Resources.ResourceManager": "(,4.3.32767]",
+          "runtime.any.System.Runtime": "(,4.3.32767]",
+          "runtime.any.System.Runtime.Handles": "(,4.3.32767]",
+          "runtime.any.System.Runtime.InteropServices": "(,4.3.32767]",
+          "runtime.any.System.Text.Encoding": "(,4.3.32767]",
+          "runtime.any.System.Text.Encoding.Extensions": "(,4.3.32767]",
+          "runtime.any.System.Threading.Tasks": "(,4.3.32767]",
+          "runtime.any.System.Threading.Timer": "(,4.3.32767]",
+          "runtime.aot.System.Collections": "(,4.3.32767]",
+          "runtime.aot.System.Diagnostics.Tools": "(,4.3.32767]",
+          "runtime.aot.System.Diagnostics.Tracing": "(,4.3.32767]",
+          "runtime.aot.System.Globalization": "(,4.3.32767]",
+          "runtime.aot.System.Globalization.Calendars": "(,4.3.32767]",
+          "runtime.aot.System.IO": "(,4.3.32767]",
+          "runtime.aot.System.Reflection": "(,4.3.32767]",
+          "runtime.aot.System.Reflection.Extensions": "(,4.3.32767]",
+          "runtime.aot.System.Reflection.Primitives": "(,4.3.32767]",
+          "runtime.aot.System.Resources.ResourceManager": "(,4.3.32767]",
+          "runtime.aot.System.Runtime": "(,4.3.32767]",
+          "runtime.aot.System.Runtime.Handles": "(,4.3.32767]",
+          "runtime.aot.System.Runtime.InteropServices": "(,4.3.32767]",
+          "runtime.aot.System.Text.Encoding": "(,4.3.32767]",
+          "runtime.aot.System.Text.Encoding.Extensions": "(,4.3.32767]",
+          "runtime.aot.System.Threading.Tasks": "(,4.3.32767]",
+          "runtime.aot.System.Threading.Timer": "(,4.3.32767]",
+          "runtime.debian.8-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.debian.8-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.debian.8-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.debian.8-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.debian.8-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.debian.8-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.debian.9-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.debian.9-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.debian.9-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.debian.9-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.fedora.23-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.fedora.23-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.fedora.23-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.fedora.23-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.fedora.23-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.fedora.23-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.fedora.24-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.fedora.24-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.fedora.24-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.fedora.24-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.fedora.24-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.fedora.24-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.fedora.27-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.fedora.27-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.fedora.27-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.fedora.27-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.fedora.28-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.fedora.28-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.fedora.28-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.fedora.28-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.opensuse.13.2-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.opensuse.13.2-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.opensuse.13.2-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.opensuse.13.2-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.opensuse.13.2-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.opensuse.13.2-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.opensuse.42.1-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.opensuse.42.1-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.opensuse.42.1-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.opensuse.42.1-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.opensuse.42.1-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.opensuse.42.1-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.opensuse.42.3-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.opensuse.42.3-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.opensuse.42.3-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.opensuse.42.3-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.osx.10.10-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.osx.10.10-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.osx.10.10-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.osx.10.10-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.osx.10.10-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.osx.10.10-x64.runtime.native.System.Security.Cryptography.Apple": "(,4.3.32767]",
+          "runtime.osx.10.10-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.rhel.7-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.rhel.7-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.rhel.7-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.rhel.7-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.rhel.7-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.rhel.7-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.ubuntu.14.04-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.ubuntu.14.04-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.ubuntu.14.04-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.ubuntu.14.04-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.ubuntu.14.04-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.ubuntu.14.04-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.ubuntu.16.04-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.ubuntu.16.04-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.ubuntu.16.04-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.ubuntu.16.04-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.ubuntu.16.04-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.ubuntu.16.04-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.ubuntu.16.10-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.ubuntu.16.10-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.ubuntu.16.10-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.ubuntu.16.10-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.ubuntu.16.10-x64.runtime.native.System.Security.Cryptography": "(,4.3.32767]",
+          "runtime.ubuntu.16.10-x64.runtime.native.System.Security.Cryptography.OpenSsl": "(,4.3.32767]",
+          "runtime.ubuntu.18.04-x64.runtime.native.System": "(,4.3.32767]",
+          "runtime.ubuntu.18.04-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.ubuntu.18.04-x64.runtime.native.System.Net.Http": "(,4.3.32767]",
+          "runtime.ubuntu.18.04-x64.runtime.native.System.Net.Security": "(,4.3.32767]",
+          "runtime.unix.Microsoft.Win32.Primitives": "(,4.3.32767]",
+          "runtime.unix.System.Console": "(,4.3.32767]",
+          "runtime.unix.System.Diagnostics.Debug": "(,4.3.32767]",
+          "runtime.unix.System.IO.FileSystem": "(,4.3.32767]",
+          "runtime.unix.System.Net.Primitives": "(,4.3.32767]",
+          "runtime.unix.System.Net.Sockets": "(,4.3.32767]",
+          "runtime.unix.System.Private.Uri": "(,4.3.32767]",
+          "runtime.unix.System.Runtime.Extensions": "(,4.3.32767]",
+          "runtime.win.Microsoft.Win32.Primitives": "(,4.3.32767]",
+          "runtime.win.System.Console": "(,4.3.32767]",
+          "runtime.win.System.Diagnostics.Debug": "(,4.3.32767]",
+          "runtime.win.System.IO.FileSystem": "(,4.3.32767]",
+          "runtime.win.System.Net.Primitives": "(,4.3.32767]",
+          "runtime.win.System.Net.Sockets": "(,4.3.32767]",
+          "runtime.win.System.Runtime.Extensions": "(,4.3.32767]",
+          "runtime.win10-arm-aot.runtime.native.System.IO.Compression": "(,4.0.32767]",
+          "runtime.win10-arm64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.win10-x64-aot.runtime.native.System.IO.Compression": "(,4.0.32767]",
+          "runtime.win10-x86-aot.runtime.native.System.IO.Compression": "(,4.0.32767]",
+          "runtime.win7-x64.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.win7-x86.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "runtime.win7.System.Private.Uri": "(,4.3.32767]",
+          "runtime.win8-arm.runtime.native.System.IO.Compression": "(,4.3.32767]",
+          "System.AppContext": "(,4.3.32767]",
+          "System.Buffers": "(,5.0.32767]",
+          "System.Collections": "(,4.3.32767]",
+          "System.Collections.Concurrent": "(,4.3.32767]",
+          "System.Collections.Immutable": "(,10.0.32767]",
+          "System.Collections.NonGeneric": "(,4.3.32767]",
+          "System.Collections.Specialized": "(,4.3.32767]",
+          "System.ComponentModel": "(,4.3.32767]",
+          "System.ComponentModel.Annotations": "(,4.3.32767]",
+          "System.ComponentModel.EventBasedAsync": "(,4.3.32767]",
+          "System.ComponentModel.Primitives": "(,4.3.32767]",
+          "System.ComponentModel.TypeConverter": "(,4.3.32767]",
+          "System.Console": "(,4.3.32767]",
+          "System.Data.Common": "(,4.3.32767]",
+          "System.Data.DataSetExtensions": "(,4.4.32767]",
+          "System.Diagnostics.Contracts": "(,4.3.32767]",
+          "System.Diagnostics.Debug": "(,4.3.32767]",
+          "System.Diagnostics.DiagnosticSource": "(,10.0.32767]",
+          "System.Diagnostics.FileVersionInfo": "(,4.3.32767]",
+          "System.Diagnostics.Process": "(,4.3.32767]",
+          "System.Diagnostics.StackTrace": "(,4.3.32767]",
+          "System.Diagnostics.TextWriterTraceListener": "(,4.3.32767]",
+          "System.Diagnostics.Tools": "(,4.3.32767]",
+          "System.Diagnostics.TraceSource": "(,4.3.32767]",
+          "System.Diagnostics.Tracing": "(,4.3.32767]",
+          "System.Drawing.Primitives": "(,4.3.32767]",
+          "System.Dynamic.Runtime": "(,4.3.32767]",
+          "System.Formats.Asn1": "(,10.0.32767]",
+          "System.Formats.Tar": "(,10.0.32767]",
+          "System.Globalization": "(,4.3.32767]",
+          "System.Globalization.Calendars": "(,4.3.32767]",
+          "System.Globalization.Extensions": "(,4.3.32767]",
+          "System.IO": "(,4.3.32767]",
+          "System.IO.Compression": "(,4.3.32767]",
+          "System.IO.Compression.ZipFile": "(,4.3.32767]",
+          "System.IO.FileSystem": "(,4.3.32767]",
+          "System.IO.FileSystem.AccessControl": "(,4.4.32767]",
+          "System.IO.FileSystem.DriveInfo": "(,4.3.32767]",
+          "System.IO.FileSystem.Primitives": "(,4.3.32767]",
+          "System.IO.FileSystem.Watcher": "(,4.3.32767]",
+          "System.IO.IsolatedStorage": "(,4.3.32767]",
+          "System.IO.MemoryMappedFiles": "(,4.3.32767]",
+          "System.IO.Pipelines": "(,10.0.32767]",
+          "System.IO.Pipes": "(,4.3.32767]",
+          "System.IO.Pipes.AccessControl": "(,5.0.32767]",
+          "System.IO.UnmanagedMemoryStream": "(,4.3.32767]",
+          "System.Linq": "(,4.3.32767]",
+          "System.Linq.AsyncEnumerable": "(,10.0.32767]",
+          "System.Linq.Expressions": "(,4.3.32767]",
+          "System.Linq.Parallel": "(,4.3.32767]",
+          "System.Linq.Queryable": "(,4.3.32767]",
+          "System.Memory": "(,5.0.32767]",
+          "System.Net.Http": "(,4.3.32767]",
+          "System.Net.Http.Json": "(,10.0.32767]",
+          "System.Net.NameResolution": "(,4.3.32767]",
+          "System.Net.NetworkInformation": "(,4.3.32767]",
+          "System.Net.Ping": "(,4.3.32767]",
+          "System.Net.Primitives": "(,4.3.32767]",
+          "System.Net.Requests": "(,4.3.32767]",
+          "System.Net.Security": "(,4.3.32767]",
+          "System.Net.ServerSentEvents": "(,10.0.32767]",
+          "System.Net.Sockets": "(,4.3.32767]",
+          "System.Net.WebHeaderCollection": "(,4.3.32767]",
+          "System.Net.WebSockets": "(,4.3.32767]",
+          "System.Net.WebSockets.Client": "(,4.3.32767]",
+          "System.Numerics.Vectors": "(,5.0.32767]",
+          "System.ObjectModel": "(,4.3.32767]",
+          "System.Private.DataContractSerialization": "(,4.3.32767]",
+          "System.Private.Uri": "(,4.3.32767]",
+          "System.Reflection": "(,4.3.32767]",
+          "System.Reflection.DispatchProxy": "(,6.0.32767]",
+          "System.Reflection.Emit": "(,4.7.32767]",
+          "System.Reflection.Emit.ILGeneration": "(,4.7.32767]",
+          "System.Reflection.Emit.Lightweight": "(,4.7.32767]",
+          "System.Reflection.Extensions": "(,4.3.32767]",
+          "System.Reflection.Metadata": "(,10.0.32767]",
+          "System.Reflection.Primitives": "(,4.3.32767]",
+          "System.Reflection.TypeExtensions": "(,4.3.32767]",
+          "System.Resources.Reader": "(,4.3.32767]",
+          "System.Resources.ResourceManager": "(,4.3.32767]",
+          "System.Resources.Writer": "(,4.3.32767]",
+          "System.Runtime": "(,4.3.32767]",
+          "System.Runtime.CompilerServices.Unsafe": "(,7.0.32767]",
+          "System.Runtime.CompilerServices.VisualC": "(,4.3.32767]",
+          "System.Runtime.Extensions": "(,4.3.32767]",
+          "System.Runtime.Handles": "(,4.3.32767]",
+          "System.Runtime.InteropServices": "(,4.3.32767]",
+          "System.Runtime.InteropServices.RuntimeInformation": "(,4.3.32767]",
+          "System.Runtime.Loader": "(,4.3.32767]",
+          "System.Runtime.Numerics": "(,4.3.32767]",
+          "System.Runtime.Serialization.Formatters": "(,4.3.32767]",
+          "System.Runtime.Serialization.Json": "(,4.3.32767]",
+          "System.Runtime.Serialization.Primitives": "(,4.3.32767]",
+          "System.Runtime.Serialization.Xml": "(,4.3.32767]",
+          "System.Security.AccessControl": "(,6.0.32767]",
+          "System.Security.Claims": "(,4.3.32767]",
+          "System.Security.Cryptography.Algorithms": "(,4.3.32767]",
+          "System.Security.Cryptography.Cng": "(,5.0.32767]",
+          "System.Security.Cryptography.Csp": "(,4.3.32767]",
+          "System.Security.Cryptography.Encoding": "(,4.3.32767]",
+          "System.Security.Cryptography.OpenSsl": "(,5.0.32767]",
+          "System.Security.Cryptography.Primitives": "(,4.3.32767]",
+          "System.Security.Cryptography.X509Certificates": "(,4.3.32767]",
+          "System.Security.Principal": "(,4.3.32767]",
+          "System.Security.Principal.Windows": "(,5.0.32767]",
+          "System.Security.SecureString": "(,4.3.32767]",
+          "System.Text.Encoding": "(,4.3.32767]",
+          "System.Text.Encoding.CodePages": "(,10.0.32767]",
+          "System.Text.Encoding.Extensions": "(,4.3.32767]",
+          "System.Text.Encodings.Web": "(,10.0.32767]",
+          "System.Text.Json": "(,10.0.32767]",
+          "System.Text.RegularExpressions": "(,4.3.32767]",
+          "System.Threading": "(,4.3.32767]",
+          "System.Threading.AccessControl": "(,10.0.32767]",
+          "System.Threading.Channels": "(,10.0.32767]",
+          "System.Threading.Overlapped": "(,4.3.32767]",
+          "System.Threading.Tasks": "(,4.3.32767]",
+          "System.Threading.Tasks.Dataflow": "(,10.0.32767]",
+          "System.Threading.Tasks.Extensions": "(,5.0.32767]",
+          "System.Threading.Tasks.Parallel": "(,4.3.32767]",
+          "System.Threading.Thread": "(,4.3.32767]",
+          "System.Threading.ThreadPool": "(,4.3.32767]",
+          "System.Threading.Timer": "(,4.3.32767]",
+          "System.ValueTuple": "(,4.5.32767]",
+          "System.Xml.ReaderWriter": "(,4.3.32767]",
+          "System.Xml.XDocument": "(,4.3.32767]",
+          "System.Xml.XmlDocument": "(,4.3.32767]",
+          "System.Xml.XmlSerializer": "(,4.3.32767]",
+          "System.Xml.XPath": "(,4.3.32767]",
+          "System.Xml.XPath.XDocument": "(,5.0.32767]"
+        }
+      }
+    }
+  }
+}
