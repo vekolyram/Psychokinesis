@@ -6,9 +6,14 @@ using static Wire;
 // Discover actual successors first. A back-edge may split an earlier block.
 static class ControlFlow
 {
-    public static Slice Recover(Image image, JsonObject p, Jmap? ue, CancellationToken ct)
+    internal record Block(ulong Start, List<Instruction> Body, List<ulong> Next);
+    internal record Graph(ulong Entry, ulong End, int Count, List<Block> Blocks, Dictionary<ulong, string> Exits);
+
+    internal static Graph Discover(Image image, JsonObject p, CancellationToken ct,
+        Func<Instruction,int>? lineCost = null, ulong? ceiling = null)
     {
         ulong start = p.A("va", image.Entry), end = checked(start + (uint)p.N("length", 4096, 65536));
+        end = Math.Min(end, ceiling ?? end);
         int limit = p.N("limit", 128, 512);
         long until = Stopwatch.GetTimestamp() + p.N("timeout_ms", 1000, 10000) * Stopwatch.Frequency / 1000;
         var work = new Queue<ulong>();
@@ -32,13 +37,13 @@ static class ControlFlow
                 if (Stopwatch.GetTimestamp() >= until) { exits[pc] = "timeout"; break; }
                 if (overlap.Contains(pc)) { exits[pc] = "overlapping instruction"; break; }
                 Instruction ins;
-                try { ins = image.Decode(pc); }
+                try { ins = image.Decode(pc, lift: lineCost != null); }
                 catch (Exception e) when (e is VmStop or InvalidOperationException) { exits[pc] = e.Message; break; }
                 ulong next = pc + ins.Length;
                 if (next > end) { exits[pc] = "partial"; break; }
                 if (Enumerable.Range(1, (int)ins.Length - 1).Any(i => code.ContainsKey(pc + (uint)i)))
                 { exits[pc] = "overlapping instruction"; break; }
-                int cost = Element(Line(ins)).GetRawText().Length + 2;
+                int cost = lineCost?.Invoke(ins) ?? 0;
                 if (cost > budget) { exits[pc] = "output"; break; }
                 budget -= cost;
                 code.Add(pc, ins);
@@ -55,40 +60,49 @@ static class ControlFlow
                 pc = next;
             }
         }
+        var blocks = new List<Block>();
+        foreach (var head in leaders.Order())
+        {
+            if (!code.ContainsKey(head)) continue;
+            ulong pc = head;
+            List<Instruction> lines = [];
+            List<ulong> successors = [];
+            while (code.TryGetValue(pc, out var ins))
+            {
+                lines.Add(ins);
+                pc += ins.Length;
+                if (ins.IsReturn) break;
+                if (ins.Branch && !ins.IsCall)
+                {
+                    if (ins.Target.HasValue) successors.Add(ins.Target.Value);
+                    if (ins.Conditional) successors.Add(pc);
+                    break;
+                }
+                if (leaders.Contains(pc) || !code.ContainsKey(pc)) { successors.Add(pc); break; }
+            }
+            blocks.Add(new(head, lines, successors));
+        }
+        return new(start, end, code.Count, blocks, exits);
+    }
+
+    public static Slice Recover(Image image, JsonObject p, Jmap? ue, CancellationToken ct)
+    {
         object Line(Instruction i) => new
         {
             va = Hex(i.Address),
             text = i.Error == "" ? i.Pseudo() : "unsupported: " + i.Text,
             callCandidates = i.IsCall && i.Target.HasValue ? ue?.Names(i.Target.Value).Take(2) : null
         };
-        var blocks = new List<object>();
-        foreach (var head in leaders.Order())
-        {
-            if (!code.ContainsKey(head)) continue;
-            ulong pc = head;
-            List<object> lines = [];
-            List<string> successors = [];
-            while (code.TryGetValue(pc, out var ins))
-            {
-                lines.Add(Line(ins));
-                pc += ins.Length;
-                if (ins.IsReturn) break;
-                if (ins.Branch && !ins.IsCall)
-                {
-                    if (ins.Target.HasValue) successors.Add(Hex(ins.Target.Value));
-                    if (ins.Conditional) successors.Add(Hex(pc));
-                    break;
-                }
-                if (leaders.Contains(pc) || !code.ContainsKey(pc)) { successors.Add(Hex(pc)); break; }
-            }
-            blocks.Add(new { label = Hex(head), lines, successors });
-        }
+        var graph = Discover(image, p, ct, i => Element(Line(i)).GetRawText().Length + 2);
         return new("cfg", Element(new
         {
-            entry = Hex(start),
-            instructions = code.Count,
-            blocks,
-            exits = exits.Select(x => new { va = Hex(x.Key), reason = x.Value })
+            entry = Hex(graph.Entry),
+            instructions = graph.Count,
+            blocks = graph.Blocks.Select(b => new
+            {
+                label = Hex(b.Start), lines = b.Body.Select(Line), successors = b.Next.Select(Hex)
+            }),
+            exits = graph.Exits.Select(x => new { va = Hex(x.Key), reason = x.Value })
         }));
     }
 }

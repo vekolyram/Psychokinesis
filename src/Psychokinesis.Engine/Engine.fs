@@ -144,11 +144,52 @@ module private Eval =
       { v with Source=v.Source ||| cond.Source }
     | _ -> invalidOp "UnsupportedExpression"
 
+// Typed decode for the function view. No disassembly parsing or LowUIR lift.
+type OperandView = { Kind: string; Text: string; Bits: int; Indexed: bool }
+type NativeView = { Op: string; Width: int; Args: OperandView[]; Plain: bool }
+
+module private Native =
+  open B2R2.FrontEnd.Intel
+
+  let view (i:Instruction) =
+    let reg (r:Register) = r.ToString().ToLowerInvariant()
+    let number (v:int64) = if v < 0L then $"-0x{-v:x}" else $"0x{v:x}"
+    let operand = function
+      | OprReg r -> { Kind="reg"; Text=reg r; Bits=int i.MainOperationSize; Indexed=false }
+      | OprImm(v,t) -> { Kind="imm"; Text=number v; Bits=int t; Indexed=false }
+      | OprMem(b,idx,disp,t) ->
+        let mutable address = b |> Option.map reg |> Option.defaultValue ""
+        let mutable delta = defaultArg disp 0L
+        if b = Some Register.RIP then
+          address <- $"0x{i.Address + uint64 i.Length + uint64 delta:x}"
+          delta <- 0L
+        match idx with
+        | Some (r,scale) ->
+          if address <> "" then address <- address + " + "
+          address <- address + reg r
+          if int scale > 1 then address <- address + $" * {int scale}"
+        | None -> ()
+        if address = "" then address <- number delta
+        elif delta < 0L then address <- address + " - " + number (-delta)
+        elif delta > 0L then address <- address + " + " + number delta
+        { Kind="mem"; Text=address; Bits=int t; Indexed=idx.IsSome }
+      | _ -> { Kind="other"; Text="?"; Bits=0; Indexed=false }
+    let args =
+      match i.Operands with
+      | NoOperand -> [||]
+      | OneOperand a -> [|operand a|]
+      | TwoOperands(a,b) -> [|operand a; operand b|]
+      | ThreeOperands(a,b,c) -> [|operand a; operand b; operand c|]
+      | FourOperands(a,b,c,d) -> [|operand a; operand b; operand c; operand d|]
+    let special = i.Prefixes &&& (~~~Prefix.OPSIZE)
+    { Op=string i.Opcode; Width=int i.MainOperationSize; Args=args; Plain=special=Prefix.None }
+
 type Instruction(ins:IInstruction, translate:unit -> Stmt[]) =
   let lifted = lazy (
     try translate(), ""
     with ex -> [||],ex.GetType().Name)
   let pseudo = lazy (Instruction.Render(ins, fst lifted.Value))
+  member _.Native() = Native.view (ins :?> Intel.Instruction)
   member _.IsLifted = lifted.IsValueCreated
   member _.Pseudo() = pseudo.Value
   member _.Address = ins.Address

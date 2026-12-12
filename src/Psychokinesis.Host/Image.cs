@@ -160,19 +160,24 @@ sealed class Image : IDisposable
     public string Boundary(ulong va)
     {
         if (Find(va)?.Execute != true) return "not-code";
+        return RuntimeRange(va) is { } range
+            ? va == range.Start ? "runtime-entry" : "inside-function"
+            : "unknown";
+    }
+    public (ulong Start, ulong End)? RuntimeRange(ulong va)
+    {
         int lo = 0, hi = unwindCount - 1;
         Span<byte> row = stackalloc byte[12];
         while (lo <= hi)
         {
             int mid = lo + (hi - lo) / 2;
-            if (Read(Base + unwindRva + (uint)mid * 12, row) != 12) return "unknown";
+            if (Read(Base + unwindRva + (uint)mid * 12, row) != 12) return null;
             ulong begin = Base + BitConverter.ToUInt32(row), end = Base + BitConverter.ToUInt32(row[4..]);
-            if (va == begin) return "runtime-entry";
             if (va < begin) hi = mid - 1;
             else if (va >= end) lo = mid + 1;
-            else return "inside-function";
+            else return (begin, end);
         }
-        return "unknown";
+        return null;
     }
     public Instruction Decode(ulong va, bool lift = true)
     {

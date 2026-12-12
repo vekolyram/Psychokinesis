@@ -14,6 +14,7 @@ record Tool(string Description, string Parameters)
         ["unload"] = new("Release a non-image handle. Optional persist saves first.", "handle! persist"),
         ["disassemble"] = new("Decode from VA by instruction length. Optional LowUIR and block stop.", "handle! va length limit block ir jmap timeout_ms"),
         ["decompile"] = new("Local LowUIR pseudocode, one block by default. Set linear to continue.", "handle! va length limit linear ir jmap timeout_ms"),
+        ["decompile_function"] = new("Reachable x64 function pseudocode with branches, loops, per-line VAs and operation counts. Stops at the runtime extent when available. Limit counts instructions. calls adds reachable call sites grouped by target.", "handle! va length limit jmap timeout_ms calls"),
         ["cfg"] = new("Reachable blocks with LowUIR pseudocode and successors. Follow branches inside the requested interval, stop at returns, do not enter calls.", "handle! va length limit jmap timeout_ms"),
         ["xref"] = new("Direct calls, jumps and static memory references in a VA range. Filter by target for incoming references. Continue at endExclusive.", "handle! va length limit cursor target jmap timeout_ms"),
         ["slice_read"] = new("Read an immutable analysis slice.", "handle!"),
@@ -36,7 +37,7 @@ record Tool(string Description, string Parameters)
         ["archive_delete"] = new("Delete one persistent archive.", "id!"),
         ["ue_import"] = new("Index a jmap against an image handle.", "handle! path!"),
         ["ue_coverage"] = new("Compare distinct jmap RVAs against PE runtime function boundaries on demand.", "handle!"),
-        ["ue_search"] = new("Find full paths by substring on a jmap handle.", "handle! query! cursor limit"),
+        ["ue_search"] = new("Find paths by substring. Use token for whole identifier words, including camel case.", "handle! query! cursor limit token"),
         ["ue_type"] = new("Describe type or function by full object path.", "handle! type!"),
         ["ue_fields"] = new("Include inherited fields. Filter by byte offset for reverse lookup.", "handle! type! offset cursor limit"),
         ["ue_functions"] = new("Find all reflected functions at an executable VA.", "handle! va! cursor limit")
@@ -44,7 +45,7 @@ record Tool(string Description, string Parameters)
     static object Property(string key) => key switch
     {
         "length" or "size" or "max_steps" or "timeout_ms" or "max_depth" or "cursor" or "limit" or "index" => new { type = "integer", minimum = 0 },
-        "choice" or "skip" or "persist" or "block" or "linear" or "ir" or "unknown" => new { type = "boolean" },
+        "calls" or "token" or "choice" or "skip" or "persist" or "block" or "linear" or "ir" or "unknown" => new { type = "boolean" },
         "args" => new { type = "array", items = new { type = "string" }, maxItems = 128 },
         "regions" or "inputs" => new { type = "array", items = new { type = "object", properties = new { address = new { type = "string" }, size = new { type = "integer" }, value = new { type = "string" }, unknown = new { type = "boolean" } }, required = new[] { "address", "size" } } },
         "va" or "address" or "offset" or "base" or "object" or "mask" or "target" or "value" => new { type = "string", description = "0x-prefixed hex or decimal string" },

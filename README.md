@@ -34,12 +34,27 @@ dotnet src/Psychokinesis.Host/bin/Release/net10.0/Psychokinesis.Host.dll
 | image_translate / image_read | 文件偏移与 VA 互转、读取映像。虚拟补零区没有文件偏移。 |
 | disassemble | 按机器指令长度前进。ir=true 展开 LowUIR。irFrom、irEnd 是本次切片内的半开区间。 |
 | decompile | 默认到基本块结束，linear=true 线性继续。寄存器级伪代码会折叠临时量和常规标志更新，精确语义以 IR 为准。 |
+| decompile_function | 按可达控制流生成函数伪代码。返回逐行地址、条件、简单循环、调用和未覆盖出口。 |
 | cfg | 从入口递归跟随界内的直接分支，返回基本块、伪代码、后继、未解析或越界出口。调用显示在原块，不进入被调函数。 |
 | xref | 在给定 VA 与 length 内建立双向索引。省略 target 查看直接跳转、调用、静态内存引用和未解析转移。指定 target 查看该范围内的入引用。 |
 | slice_read / unload | 单独读取或释放分析切片。unload 不关闭映像。 |
 | resource_list / stats | 分页查看依赖、脏页和内存开销。 |
 
 xref 每次最多扫描 64 KiB，从调用方给定的指令边界开始。相同区间的不同目标共用索引，首次扫描也不提升 IR。先按 next 继续同一页查询，再按 endExclusive 继续下一个范围。遇到坏字节时应提供下一个可信入口。没有命中仅表示已覆盖范围内没有可解析引用。线性扫描不能可靠区分代码与嵌入数据。cfg 适合查看有分支和汇合的局部函数。两者均不恢复未知间接目标。
+
+## 函数级伪代码
+
+先运行 `tests/build-fixture.ps1`，再用 `image_open` 打开 `.local/transform.exe`。把下方的 I 替换成映像句柄。省略 va 时从入口开始。
+
+```json
+{"name":"decompile_function","arguments":{"handle":"I","length":4096,"limit":200,"calls":true}}
+```
+
+- `code` 是寄存器级伪代码。每一行在 `lineVa` 有一个来源地址，合并条件用消费者地址。保留 x64 寄存器别名、隐式标志和调用约定，`return` 不推测返回类型。未知指令回退到 `asm(...)`。需要精确语义时可对相应地址调用 `disassemble` 并设置 `ir=true`。
+- 默认区间为 4096 字节，最多 65536 字节。默认指令数为 128，上限为 512。若 VA 有异常展开记录，以所在记录的末尾进一步限制范围。传入函数内部 VA 时从该处开始。`endExclusive` 表示搜索上界。越界跳转、间接跳转、超时和预算耗尽见 `exits`。单次结果过大时可缩小范围。
+- `complete` 仅代表本次控制流遍历没有未覆盖出口。单块回边显示为 do/while，满足单一前驱和共同出口条件的分支显示为 if/else，其他路径保留标签和跳转。按需设置 `calls=true` 查看按目标分组的直接调用点和间接调用点，再对目标地址单独请求切片。重复调用点不代表实际调用次数。
+- `features` 是可达代码的静态计数。标量异或、向量异或和清零分别计入 `xor`、`vectorXor` 和 `zero`，`byteXor` 是标量异或的子集。索引读取包含支持的读改写指令。操作共现不足以证明某种算法。函数视图复用解码缓存，无需提升 LowUIR。用 `unload` 释放切片，映像句柄可继续使用。
+- `ue_search` 默认按子串匹配。可设置 `token=true` 按分隔符和大小写边界匹配，例如查询 XOR 可以找到 BooleanXOR，同时排除 VertexOrphaned。
 
 ## 重放一次字段写入
 
@@ -91,8 +106,12 @@ node tests/smoke.mjs
 node tests/limits.mjs
 ./tests/build-fixture.ps1
 node tests/msvc.mjs
+node tests/decompiler.mjs
+node tests/function-coverage.mjs "路径/程序.exe" "路径/反射.jmap"
 node tests/kards.mjs "路径/程序.exe" "路径/反射.jmap"
 node tests/bench.mjs
 ```
+
+function-coverage 对 UE 反射入口去重，逐个生成并卸载函数切片，统计未覆盖出口。每个入口先分析 200 条指令，遇到指令预算限制后再用 512 条复测。该测试使用命令行传入的本地 PE 和匹配的 jmap。
 
 bench 对比 24 个小归档的恢复与查询，另外测量局部分析和空循环。结果含本机 stdio 开销，不能外推大型游戏函数的执行速度。测试用 EXE 只作输入，不运行。

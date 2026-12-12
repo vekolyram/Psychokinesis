@@ -4,5 +4,7 @@ if (!$vs) { throw 'MSVC x64 tools required' }
 $tools = Get-ChildItem "$vs\VC\Tools\MSVC" -Directory | Sort-Object Name -Descending | Select-Object -First 1
 $compiler = Join-Path $tools.FullName 'bin\Hostx64\x64\cl.exe'
 New-Item -ItemType Directory -Force .local | Out-Null
-& $compiler /nologo /GS- /O2 /Fo.local/scenario.obj /Fe.local/scenario.exe tests/scenario.c /link /nodefaultlib /entry:scenario /subsystem:console /incremental:no
-if ($LASTEXITCODE) { throw 'MSVC failed' }
+foreach ($entry in 'scenario', 'transform') {
+    & $compiler /nologo /GS- /O2 "/Fo.local/$entry.obj" "/Fe.local/$entry.exe" "tests/$entry.c" /link /nodefaultlib "/entry:$entry" /subsystem:console /incremental:no
+    if ($LASTEXITCODE) { throw "MSVC failed for $entry" }
+}

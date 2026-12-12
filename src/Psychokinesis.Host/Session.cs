@@ -212,6 +212,7 @@ sealed class Session(string root) : IDisposable
                 p["va"] = Hex(image.Address(new(old.Offset)).Value);
                 p["length"] = old.Length;
                 goto case "disassemble";
+            case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "xref": return SliceResult(image.Xrefs.Query(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "decompile":
@@ -299,7 +300,7 @@ sealed class Session(string root) : IDisposable
                 var j = new Jmap(image, p.S("path"), ct);
                 return new { handle = Add(imgId, j), info = j.Info() };
             case "ue_coverage": return Plugin().Coverage(ct);
-            case "ue_search": return Page(Plugin().Search(p.S("query")), cursor, limit);
+            case "ue_search": return Page(Plugin().Search(p.S("query"), p.B("token")), cursor, limit);
             case "ue_type": return Plugin().Describe(p.S("type"));
             case "ue_fields":
                 var fields = Plugin().Fields(p.S("type"));

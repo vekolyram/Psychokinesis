@@ -174,6 +174,18 @@ sealed class Jmap : IReversePlugin
             functionVa = va.HasValue && Names(va.Value).Contains(path) ? Hex(va.Value) : null
         };
     }
-    public IEnumerable<string> Search(string q) => entries.Keys.Where(k => k.Contains(q, StringComparison.OrdinalIgnoreCase));
+    // Permit a boundary between an acronym and a following title-case word.
+    static bool Boundary(string s, int i) => i == 0 || i == s.Length ||
+        !char.IsLetterOrDigit(s[i - 1]) || !char.IsLetterOrDigit(s[i]) ||
+        char.IsUpper(s[i]) && (!char.IsUpper(s[i - 1]) || i + 1 < s.Length && char.IsLower(s[i + 1]));
+
+    static bool ContainsTerm(string s, string q)
+    {
+        for (int i = 0; (i = s.IndexOf(q, i, StringComparison.OrdinalIgnoreCase)) >= 0; i++)
+            if (Boundary(s, i) && Boundary(s, i + q.Length)) return true;
+        return false;
+    }
+    public IEnumerable<string> Search(string q, bool token) => entries.Keys.Where(k =>
+        token && q.Length != 0 ? ContainsTerm(k, q) : k.Contains(q, StringComparison.OrdinalIgnoreCase));
     public void Dispose() => source.Dispose();
 }

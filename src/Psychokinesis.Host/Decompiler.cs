@@ -1,0 +1,319 @@
+using System.Text.Json.Nodes;
+using Psychokinesis.Engine;
+using static Wire;
+using Block = ControlFlow.Block;
+
+// Register names are x64 aliases. Keep side effects in instruction order. In
+// particular, do not move a memory read across a store, call or a join.
+sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
+{
+    readonly Dictionary<ulong, Block> blocks = graph.Blocks.ToDictionary(b => b.Start);
+    readonly Dictionary<ulong, int> incoming = graph.Blocks.SelectMany(b => b.Next).CountBy(x => x).ToDictionary();
+    readonly HashSet<ulong> nested = [];
+    readonly List<string> lines = [], lineVa = [];
+    int loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback;
+
+    public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct)
+    {
+        var start = p.A("va", image.Entry);
+        var extent = image.RuntimeRange(start);
+        var graph = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
+        return new Decompiler(graph, ue, ct).Emit(extent?.End, p.B("calls"));
+    }
+
+    static string Label(ulong va) => $"L_{va:x}";
+    string Go(ulong va) => blocks.ContainsKey(va) ? $"goto {Label(va)};" : $"exit_to({Hex(va)});";
+    void Line(ulong pc, int depth, string text)
+    {
+        lines.Add(new string(' ', depth * 2) + text);
+        lineVa.Add(Hex(pc));
+    }
+
+    static string Value(OperandView arg) => arg.Kind == "mem" ? $"u{arg.Bits}[{arg.Text}]" : arg.Text;
+
+    string Statement(Instruction ins, NativeView i)
+    {
+        var args = i.Args;
+        string Raw()
+        {
+            fallback++;
+            return $"asm({ins.Text});";
+        }
+        if (!i.Plain || args.Any(x => x.Kind == "other")) return Raw();
+        string a = args.Length > 0 ? Value(args[0]) : "";
+        string b = args.Length > 1 ? Value(args[1]) : "";
+        if (args.Length == 1 && i.Op.StartsWith("SET", StringComparison.Ordinal))
+            return $"{a} = condition_J{i.Op[3..]}(flags) ? 1 : 0;";
+        if (args.Length == 1)
+            return i.Op switch
+            {
+                "INC" => a + "++;", "DEC" => a + "--;",
+                "NEG" => $"{a} = -{a};", "NOT" => $"{a} = ~{a};",
+                "PUSH" => $"push({a});", "POP" => $"{a} = pop();",
+                _ => Raw()
+            };
+        if (args.Length == 3 && i.Op == "IMUL") return $"{a} = {b} * {Value(args[2])};";
+        if (args.Length != 2) return i.Op == "NOP" ? "" : Raw();
+        if (i.Op == "LEA" && args[1].Kind == "mem") return $"{a} = {args[1].Text};";
+        if (i.Op.StartsWith("CMOV", StringComparison.Ordinal))
+            return $"{a} = select(condition_J{i.Op[4..]}(flags), {b}, {a});";
+        if (i.Op is "XORPS" or "XORPD" or "PXOR")
+        {
+            if (a == b) { zero++; return $"{a} = 0;"; }
+            vectorXor++;
+            return $"{a} ^= {b};";
+        }
+        // Legacy scalar SSE register moves preserve high lanes. Loading
+        // from memory instead zeros the rest of the 128-bit destination.
+        if (i.Op is "MOVSS" or "MOVSD")
+        {
+            int bits = i.Op == "MOVSS" ? 32 : 64;
+            if (args[1].Kind == "mem") return $"{a} = zext128({b});";
+            if (args[0].Kind == "mem") return $"{a} = low{bits}({b});";
+            return $"low{bits}({a}) = low{bits}({b});";
+        }
+        if (i.Op == "XOR")
+        {
+            if (a == b && args[0].Kind == "reg") { zero++; return $"{a} = 0;"; }
+            xor++;
+            if (i.Width == 8) byteXor++;
+        }
+        if (i.Op is "SHR" or "SAR" or "SHL" or "SAL") shifts++;
+        return i.Op switch
+        {
+            "MOV" or "MOVAPS" or "MOVUPS" or "MOVDQA" or "MOVDQU" or "MOVAPD" or "MOVUPD" => $"{a} = {b};",
+            "MOVZX" => $"{a} = zext({b});",
+            "MOVSX" or "MOVSXD" => $"{a} = sext({b});",
+            "CMP" => $"flags = cmp({a}, {b});",
+            "TEST" => $"flags = test({a}, {b});",
+            "ADD" => $"{a} += {b};", "SUB" => $"{a} -= {b};", "IMUL" => $"{a} *= {b};",
+            "XOR" => $"{a} ^= {b};", "AND" => $"{a} &= {b};", "OR" => $"{a} |= {b};",
+            "SHL" or "SAL" => $"{a} <<= {b};", "SHR" => $"{a} >>= {b};",
+            "MULSD" or "MULSS" or "ADDSD" or "ADDSS" or "SUBSD" or "SUBSS" or
+            "DIVSD" or "DIVSS" or "MULPD" or "MULPS" or "ADDPD" or "ADDPS" or
+            "SUBPD" or "SUBPS" or "MOVHLPS" => $"{a} = {i.Op.ToLowerInvariant()}({a}, {b});",
+            "CVTPS2PD" or "CVTPD2PS" => $"{a} = {i.Op.ToLowerInvariant()}({b});",
+            "SAR" => $"{a} = ashr({a}, {b});",
+            "ROL" or "ROR" => $"{a} = {i.Op.ToLowerInvariant()}({a}, {b});",
+            _ => Raw()
+        };
+    }
+
+    // Count indexed memory reads before folding conditions. A memory
+    // destination in an arithmetic instruction also reads the old value.
+    static bool IndexedRead(NativeView i)
+    {
+        if (!i.Plain || i.Op is "LEA" or "NOP") return false;
+        for (int k = 0; k < i.Args.Length; k++)
+        {
+            if (i.Args[k] is not { Kind: "mem", Indexed: true }) continue;
+            if (k != 0) return true;
+            return i.Op is "ADD" or "SUB" or "XOR" or "AND" or "OR" or "NEG" or "NOT" or
+                "INC" or "DEC" or "SHL" or "SAL" or "SHR" or "SAR" or "ROL" or "ROR" or
+                "CMP" or "TEST" or "PUSH" or "CALL" or "XCHG" or "IMUL" or "MUL" or "DIV" or "IDIV";
+        }
+        return false;
+    }
+
+    // A comparison can be folded only within the same block.
+    // Unsigned and signed ordering must not be interchanged.
+    static string? Compare(NativeView previous, string op)
+    {
+        if (!previous.Plain || previous.Args.Length != 2 || previous.Op is not ("CMP" or "TEST")) return null;
+        string a = Value(previous.Args[0]), b = Value(previous.Args[1]);
+        if (previous.Op == "TEST")
+        {
+            if (op is not ("JE" or "JZ" or "JNE" or "JNZ")) return null;
+            if (a != b) a = $"({a} & {b})";
+            b = "0";
+        }
+        return op switch
+        {
+            "JE" or "JZ" => $"{a} == {b}", "JNE" or "JNZ" => $"{a} != {b}",
+            "JB" or "JC" or "JNAE" => $"unsigned({a}) < unsigned({b})",
+            "JNB" or "JNC" or "JAE" => $"unsigned({a}) >= unsigned({b})",
+            "JBE" or "JNA" => $"unsigned({a}) <= unsigned({b})",
+            "JA" or "JNBE" => $"unsigned({a}) > unsigned({b})",
+            "JL" or "JNGE" => $"signed({a}) < signed({b})",
+            "JGE" or "JNL" => $"signed({a}) >= signed({b})",
+            "JLE" or "JNG" => $"signed({a}) <= signed({b})",
+            "JG" or "JNLE" => $"signed({a}) > signed({b})",
+            _ => null
+        };
+    }
+
+    string Call(Instruction ins, NativeView view)
+    {
+        if (ins.Target is not ulong va)
+        {
+            if (view.Plain && view.Args is [{ Kind: "reg" or "mem" } target])
+                return $"call (*{Value(target)})(...);";
+            fallback++;
+            return $"asm({ins.Text});";
+        }
+        var names = ue?.Names(va);
+        var name = names?.Count == 1 ? names[0] : $"sub_{va:x}";
+        return $"call {name}(...);";
+    }
+
+    // A diamond can be inlined only if neither arm has another predecessor.
+    bool Arms(Block from, out Block yes, out Block no)
+    {
+        yes = no = null!;
+        if (from.Next.Count != 2 || from.Next[0] == from.Next[1]) return false;
+        bool Arm(ulong va) => va > from.Start && incoming[va] == 1 &&
+            blocks.TryGetValue(va, out var b) && !b.Body[^1].Conditional &&
+            (b.Body[^1].IsReturn || b.Next.Count == 1);
+        if (!from.Next.All(Arm)) return false;
+        yes = blocks[from.Next[0]];
+        no = blocks[from.Next[1]];
+        return yes.Next.SequenceEqual(no.Next);
+    }
+
+    static bool ClearsFlags(NativeView ins) => ins.Op is "TEST" or "CMP" or "ADD" or
+        "SUB" or "XOR" or "OR" or "AND";
+
+    void Body(Block b, int depth, bool arm = false)
+    {
+        var last = b.Body[^1];
+        var views = new NativeView[b.Body.Count];
+        for (int k = 0; k < views.Length; k++)
+        {
+            views[k] = b.Body[k].Native();
+            if (IndexedRead(views[k])) indexedReads++;
+        }
+        bool branch = last.Branch && !last.IsCall;
+        int end = b.Body.Count - (branch ? 1 : 0);
+        string? cond = null, capture = null;
+        int producer = -1;
+        if (last.Conditional && last.Target.HasValue)
+        {
+            string op = views[^1].Op;
+            for (int k = end - 1; k >= 0; k--)
+            {
+                var v = views[k];
+                if (v.Plain && v.Op is "MOV" or "MOVZX" or "MOVSX" or "MOVSXD" or "LEA" or "NOP") continue;
+                var test = Compare(v, op);
+                if (test != null)
+                {
+                    producer = k;
+                    cond = test;
+                    // An intervening mov may overwrite a tested register or
+                    // memory. Capture the predicate where the flags were set.
+                    if (k != end - 1)
+                    {
+                        cond = $"pred_{b.Body[k].Address:x}";
+                        capture = $"bool {cond} = {test};";
+                    }
+                }
+                else if (k == end - 1 && v.Plain && v.Args is [{ Kind: "reg" } dst, ..] &&
+                    v.Op is "ADD" or "SUB" or "DEC" or "INC" or "XOR" or "AND" or "OR")
+                {
+                    if (op is "JE" or "JZ") cond = $"{dst.Text} == 0";
+                    if (op is "JNE" or "JNZ") cond = $"{dst.Text} != 0";
+                }
+                break;
+            }
+            cond ??= $"condition_{op}(flags)";
+        }
+        bool loop = cond != null && last.Target == b.Start;
+        if (loop)
+        {
+            loops++;
+            Line(b.Start, depth++, "do {");
+        }
+        for (int ix = 0; ix < end; ix++)
+        {
+            ct.ThrowIfCancellationRequested();
+            var ins = b.Body[ix];
+            if (ix == producer)
+            {
+                if (capture != null) Line(ins.Address, depth, capture);
+                continue;
+            }
+            var view = views[ix];
+            if (ix + 1 < end && ix + 1 != producer && view.Op is ("CMP" or "TEST"))
+            {
+                var consumer = views[ix + 1];
+                bool move = consumer.Args.Length == 2 && consumer.Op.StartsWith("CMOV", StringComparison.Ordinal);
+                bool set = consumer.Args.Length == 1 && consumer.Op.StartsWith("SET", StringComparison.Ordinal);
+                if (consumer.Plain && (move || set) && (ix + 2 == end ? last.IsReturn : ClearsFlags(views[ix + 2])) &&
+                    Compare(view, "J" + consumer.Op[(move ? 4 : 3)..]) is string condition)
+                {
+                    var dest = Value(consumer.Args[0]);
+                    Line(b.Body[++ix].Address, depth, move
+                        ? $"{dest} = select({condition}, {Value(consumer.Args[1])}, {dest});"
+                        : $"{dest} = ({condition}) ? 1 : 0;");
+                    continue;
+                }
+            }
+            var text = ins.IsCall ? Call(ins, view) : Statement(ins, view);
+            if (text.Length != 0) Line(ins.Address, depth, text);
+        }
+        ulong pc = last.Address;
+        if (last.IsReturn) Line(pc, depth, "return;");
+        else if (arm) return;
+        else if (loop)
+        {
+            Line(pc, --depth, $"}} while ({cond});");
+            Line(pc, depth, Go(pc + last.Length));
+        }
+        else if (cond != null && Arms(b, out var yes, out var no))
+        {
+            nested.Add(yes.Start);
+            nested.Add(no.Start);
+            diamonds++;
+            Line(pc, depth, $"if ({cond}) {{");
+            Body(yes, depth + 1, true);
+            Line(pc, depth, "} else {");
+            Body(no, depth + 1, true);
+            Line(pc, depth, "}");
+            if (yes.Next.Count == 1) Line(pc, depth, Go(yes.Next[0]));
+        }
+        else if (cond != null)
+            Line(pc, depth, $"if ({cond}) {Go(last.Target!.Value)} else {Go(pc + last.Length)}");
+        else if (branch && !last.Target.HasValue)
+        {
+            fallback++;
+            Line(pc, depth, $"asm({last.Text});");
+        }
+        else if (b.Next.Count == 1) Line(pc, depth, Go(b.Next[0]));
+    }
+
+    // Collect from decoded blocks, not rendered lines or a linear scan.
+    // No callee is decoded until the client requests its own slice.
+    object Calls()
+    {
+        var calls = graph.Blocks.SelectMany(b => b.Body).Where(i => i.IsCall).ToArray();
+        return new
+        {
+            direct = calls.Where(i => i.Target.HasValue).GroupBy(i => i.Target!.Value)
+                .Select(g => new { target = Hex(g.Key), sites = g.Select(i => Hex(i.Address)) }),
+            indirect = calls.Where(i => !i.Target.HasValue).Select(i => Hex(i.Address))
+        };
+    }
+
+    Slice Emit(ulong? runtimeEnd, bool includeCalls)
+    {
+        foreach (var b in graph.Blocks)
+        {
+            if (nested.Contains(b.Start)) continue;
+            Line(b.Start, 0, Label(b.Start) + ":");
+            Body(b, 1);
+        }
+        var result = Element(new
+        {
+            entry = Hex(graph.Entry), runtimeEnd = runtimeEnd.HasValue ? Hex(runtimeEnd.Value) : null,
+            endExclusive = Hex(graph.End), instructions = graph.Count, blocks = blocks.Count,
+            symbols = ue?.Names(graph.Entry).Take(4),
+            calls = includeCalls ? Calls() : null,
+            code = string.Join('\n', lines), lineVa,
+            features = new { loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },
+            complete = graph.Exits.Count == 0,
+            exits = graph.Exits.Select(x => new { va = Hex(x.Key), reason = x.Value })
+        });
+        if (result.GetRawText().Length > 30000)
+            throw new VmStop("Function exceeds output budget. Lower limit or length.");
+        return new("decompile_function", result);
+    }
+}
