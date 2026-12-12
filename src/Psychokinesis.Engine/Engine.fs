@@ -1,157 +1,270 @@
 namespace Psychokinesis.Engine
 
 open System
-open System.IO
-open System.Text.Json
-open System.Text.Json.Serialization
-open System.Collections.Concurrent
-open System.Collections.Generic
 open B2R2
 open B2R2.FrontEnd
+open B2R2.FrontEnd.BinLifter
+open B2R2.BinIR
+open B2R2.BinIR.LowUIR
 
-type AnalysisHandle = string
+// Unknown bits never become concrete simply because their backing bits are zero.
+[<CLIMutable>]
+type Word =
+  { Bits: int
+    Value: uint64
+    Known: uint64
+    Source: int
+    Formula: string }
+  static member Mask n =
+    if n < 1 || n > 64 then invalidOp "UnsupportedWidth"
+    UInt64.MaxValue >>> (64-n)
+  member x.Concrete = x.Known = Word.Mask x.Bits
+  member x.Require() =
+    if not x.Concrete then invalidOp "SymbolicAddress"
+    x.Value
 
-type AnalysisSlice =
-  { Handle: AnalysisHandle
-    Path: string
-    Isa: string
-    Offset: uint64
-    Length: int
-    CreatedUtc: DateTimeOffset
-    LastUsedUtc: DateTimeOffset
-    Summary: string }
+type IState =
+  abstract Get: string * int -> Word
+  abstract Put: string * Word -> unit
+  abstract Load: uint64 * int -> Word
+  abstract Store: uint64 * Word -> unit
+  abstract Choose: Word * string -> bool
+  abstract Fresh: int -> Word
 
-type DisassemblyLine =
-  { Address: uint64
-    Text: string
-    IsPruned: bool }
+module private Eval =
+  let mask (n:int) = Word.Mask n
+  let word (n:int) v k src (s:string) =
+    let k = k &&& mask n
+    let name = if s.Length > 240 then "" else s
+    { Bits=n; Value=v &&& k; Known=k; Source=src; Formula=name }
+  let number n v src = word n v (mask n) src ""
+  let inline width (n:RegType) = int n
+  let signed n (v:uint64) = (int64 (v <<< (64-n))) >>> (64-n)
+  let repr (a:Word) = if a.Concrete then $"{a.Bits}:{a.Value:x}" else a.Formula
+  let combine op a b =
+    let l,r = repr a,repr b
+    if l="" || r="" then "" else $"({l} {op} {r})"
+  let unary op a =
+    if a.Formula="" then "" else $"{op}({a.Formula})"
+  let identical a b =
+    a.Bits=b.Bits && a.Formula<>"" && a.Formula=b.Formula && a.Known=b.Known && a.Value=b.Value
 
-type UeReflectionSummary =
-  { ObjectCount: int
-    Classes: int
-    Structs: int
-    Functions: int
-    Properties: int
-    HeaderPath: string }
+  let binary op n a b =
+    let x,y = a.Value,b.Value
+    let src = a.Source ||| b.Source
+    let full v = number n v src
+    let part v k = word n v k src (combine op a b)
+    match op with
+    | BinOpType.AND -> part (x &&& y) ((a.Known &&& b.Known) ||| (a.Known ^^^ x) ||| (b.Known ^^^ y))
+    | BinOpType.OR -> part (x ||| y) ((a.Known &&& b.Known) ||| x ||| y)
+    | BinOpType.XOR when identical a b -> full 0UL
+    | BinOpType.XOR -> part (x ^^^ y) (a.Known &&& b.Known)
+    | BinOpType.CONCAT -> part ((x <<< b.Bits) ||| y) ((a.Known <<< b.Bits) ||| b.Known)
+    | BinOpType.SUB when identical a b -> full 0UL
+    | BinOpType.SUB | BinOpType.ADD when b.Concrete && y=0UL -> { a with Source=src }
+    | BinOpType.ADD | BinOpType.SUB | BinOpType.MUL | BinOpType.SHL
+    | BinOpType.SHR | BinOpType.SAR when not (a.Concrete && b.Concrete) -> part 0UL 0UL
+    | BinOpType.ADD -> full (x+y)
+    | BinOpType.SUB -> full (x-y)
+    | BinOpType.MUL -> full (x*y)
+    | BinOpType.SHL -> full (if y>=uint64 n then 0UL else x <<< int y)
+    | BinOpType.SHR -> full (if y>=uint64 n then 0UL else x >>> int y)
+    | BinOpType.SAR -> full (uint64 (signed n x >>> int (min 63UL y)))
+    | BinOpType.DIV | BinOpType.MOD | BinOpType.SDIV | BinOpType.SMOD ->
+      if not (a.Concrete && b.Concrete) || y=0UL then invalidOp "DivisionTrap"
+      match op with
+      | BinOpType.DIV -> full (x/y)
+      | BinOpType.MOD -> full (x%y)
+      | BinOpType.SDIV -> full (uint64 (signed n x / signed n y))
+      | _ -> full (uint64 (signed n x % signed n y))
+    | _ -> invalidOp "UnsupportedOperator"
 
-type private JmapObject =
-  { [<property: JsonPropertyName("type")>]
-    Kind: string option
-    [<property: JsonPropertyName("name")>]
-    Name: string option
-    [<property: JsonPropertyName("properties")>]
-    Properties: JsonElement option }
+  let relation op a b =
+    let src = a.Source ||| b.Source
+    let certain x = number 1 (if x then 1UL else 0UL) src
+    let unknown () = word 1 0UL 0UL src (combine op a b)
+    let bounds v sign =
+      let flip = if sign then 1UL <<< (v.Bits-1) else 0UL
+      let lo = (v.Value ^^^ flip) &&& v.Known
+      lo, lo ||| (mask v.Bits ^^^ v.Known)
+    let lt x y sign invert =
+      let l,h = bounds x sign
+      let l2,h2 = bounds y sign
+      if h<l2 then certain (not invert)
+      elif l>=h2 || identical x y then certain invert
+      else unknown()
+    match op with
+    | RelOpType.EQ | RelOpType.NEQ ->
+      let eq = op=RelOpType.EQ
+      if (a.Value ^^^ b.Value) &&& a.Known &&& b.Known <> 0UL then certain (not eq)
+      elif (a.Concrete && b.Concrete) || identical a b then certain eq
+      else unknown()
+    | RelOpType.LT | RelOpType.SLT -> lt a b (op=RelOpType.SLT) false
+    | RelOpType.LE | RelOpType.SLE -> lt b a (op=RelOpType.SLE) true
+    | RelOpType.GT | RelOpType.SGT -> lt b a (op=RelOpType.SGT) false
+    | RelOpType.GE | RelOpType.SGE -> lt a b (op=RelOpType.SGE) true
+    | _ -> invalidOp "UnsupportedRelation"
 
-type private JmapDocument =
-  { [<property: JsonPropertyName("objects")>]
-    Objects: Dictionary<string, JsonElement> }
+  let rec eval (s:IState) pc e =
+    let get = eval s pc
+    match e with
+    | Expr.Num(v,_) -> number (width v.Length) (v.ToUInt64()) 0
+    | Expr.Var(t,_,name,_) -> s.Get(name,width t)
+    | Expr.TempVar(t,i,_) -> s.Get($"#{i}",width t)
+    | Expr.PCVar(t,_,_) -> number (width t) pc 1
+    | Expr.Undefined(t,_,_) -> s.Fresh(width t)
+    | Expr.Load(Endian.Little,t,addr,_) ->
+      let ptr = get addr
+      let v = s.Load(ptr.Require(),width t)
+      { v with Source=v.Source ||| ptr.Source }
+    | Expr.BinOp(op,t,a,b,_) -> binary op (width t) (get a) (get b)
+    | Expr.RelOp(op,a,b,_) -> relation op (get a) (get b)
+    | Expr.UnOp(op,x,_) ->
+      let a = get x
+      match op with
+      | UnOpType.NOT -> word a.Bits (~~~a.Value) a.Known a.Source (unary "not" a)
+      | UnOpType.NEG -> binary BinOpType.SUB a.Bits (number a.Bits 0UL 0) a
+      | _ -> invalidOp "UnsupportedUnary"
+    | Expr.Extract(x,t,pos,_) ->
+      let a = get x
+      word (width t) (a.Value >>> pos) (a.Known >>> pos) a.Source (unary $"extract{pos}.{int t}" a)
+    | Expr.Cast(kind,t,x,_) ->
+      let a = get x
+      let n = width t
+      let extra = mask n &&& ~~~(mask a.Bits)
+      match kind with
+      | CastKind.ZeroExt -> word n a.Value (a.Known ||| extra) a.Source (unary $"z{n}" a)
+      | CastKind.SignExt ->
+        let extend v = uint64 (signed a.Bits v)
+        word n (extend a.Value) (extend a.Known) a.Source (unary $"s{n}" a)
+      | _ -> invalidOp "UnsupportedCast"
+    | Expr.Ite(c,a,b,_) ->
+      let cond = get c
+      let v = get (if s.Choose(cond,PrettyPrinter.ToString c) then a else b)
+      { v with Source=v.Source ||| cond.Source }
+    | _ -> invalidOp "UnsupportedExpression"
 
-module private UeJmap =
-  let import (path: string) =
-    use stream = File.OpenRead(path)
-    use doc = JsonDocument.Parse(stream)
-    let root = doc.RootElement
-    let objects =
-      match root.TryGetProperty("objects") with
-      | true, value when value.ValueKind = JsonValueKind.Object -> value.EnumerateObject() |> Seq.toArray
-      | _ -> [||]
-    let mutable classes = 0
-    let mutable structs = 0
-    let mutable functions = 0
-    let mutable properties = 0
-    let header = Text.StringBuilder("// Generated by Psychokinesis ue-jmap\n#pragma once\n\n")
-    for item in objects do
-      let value = item.Value
-      let name =
-        item.Name.Split([| '/'; '.'; ':' |], StringSplitOptions.RemoveEmptyEntries)
-        |> Array.tryLast
-        |> Option.defaultValue item.Name
-      let mutable kind = ""
-      match value.TryGetProperty("type") with
-      | true, typeValue ->
-          match typeValue.GetString() with
-          | "Class" -> classes <- classes + 1; kind <- "class"
-          | "ScriptStruct" -> structs <- structs + 1; kind <- "struct"
-          | "Function" -> functions <- functions + 1
-          | _ -> ()
-      | _ -> ()
-      if kind <> "" then
-        header.AppendLine($"{kind} {name} {{}};") |> ignore
-      match value.TryGetProperty("properties") with
-      | true, props when props.ValueKind = JsonValueKind.Array -> properties <- properties + props.GetArrayLength()
-      | _ -> ()
-    let headerPath = path + ".generated.h"
-    File.WriteAllText(headerPath, header.ToString())
-    { ObjectCount = objects.Length; Classes = classes; Structs = structs; Functions = functions; Properties = properties; HeaderPath = headerPath }
+type Instruction(ins:IInstruction, translate:unit -> Stmt[]) =
+  let lifted = lazy (
+    try translate(), ""
+    with ex -> [||],ex.GetType().Name)
+  let pseudo = lazy (Instruction.Render(ins, fst lifted.Value))
+  member _.IsLifted = lifted.IsValueCreated
+  member _.Pseudo() = pseudo.Value
+  member _.Address = ins.Address
+  member _.Length = ins.Length
+  member _.Text = ins.Disasm()
+  member _.Branch = ins.IsBranch || ins.IsExit
+  member _.Count = (fst lifted.Value).Length
+  member _.IsCall = ins.IsCall
+  member _.IsReturn = ins.IsRET
+  member _.Conditional = ins.IsCondBranch
+  member _.Target =
+    let mutable addr = 0UL
+    if ins.DirectBranchTarget(&addr) then Nullable addr else Nullable()
+  member _.References =
+    let mutable addresses = [||]
+    if ins.MemoryDereferences(&addresses) then addresses else [||]
+  member _.Indirect = ins.IsIndirectBranch
+  static member private Render(ins:IInstruction, ir:Stmt[]) =
+    let mutable env: Map<int,Lazy<string>> = Map.empty
+    let rec render (temps:Map<int,Lazy<string>>) x =
+      let fmt = render temps
+      match x with
+      | Expr.Num(v,_) -> $"0x{v.ToBigInt():x}"
+      | Expr.Var(_,_,name,_) -> name
+      | Expr.PCVar _ -> $"0x{ins.Address:x}"
+      | Expr.TempVar(_,i,_) when temps.ContainsKey i -> temps[i].Value
+      | Expr.Load(_,t,a,_) -> $"mem{int t}[{fmt a}]"
+      | Expr.Extract(a,t,p,_) -> $"bits({fmt a}, {p}, {int t})"
+      | Expr.Cast(k,t,a,_) -> $"{k}{int t}({fmt a})"
+      | Expr.RelOp(k,a,b,_) -> $"({fmt a} {k} {fmt b})"
+      | Expr.BinOp(k,_,a,b,_) ->
+        let op =
+          match k with
+          | BinOpType.ADD -> "+"
+          | BinOpType.SUB -> "-"
+          | BinOpType.MUL -> "*"
+          | BinOpType.XOR -> "^"
+          | BinOpType.AND -> "&"
+          | BinOpType.OR -> "|"
+          | _ -> string k
+        $"({fmt a} {op} {fmt b})"
+      | Expr.Ite(c,a,b,_) -> $"({fmt c} ? {fmt a} : {fmt b})"
+      | _ -> PrettyPrinter.ToString x
+    let flags = set ["CF";"SF";"OF";"ZF";"PF";"AF"]
+    let lines = ResizeArray<string>()
+    for st in ir do
+      let fmt = render env
+      match st with
+      | Stmt.Put(Expr.TempVar(_,i,_),v,_) ->
+        // Expand only temporaries reachable from a displayed side effect.
+        env <- env.Add(i, lazy (
+          let text = fmt v
+          if text.Length > 512 then PrettyPrinter.ToString v else text))
+      | Stmt.Put(Expr.Var(_,_,name,_),v,_) when flags.Contains name ->
+        if name="ZF" && (ins.Disasm().StartsWith("cmp ") || ins.Disasm().StartsWith("test ")) then
+          lines.Add($"ZF = {fmt v}")
+      | Stmt.Put(d,v,_) -> lines.Add($"{fmt d} = {fmt v}")
+      | Stmt.Store(_,a,v,_) -> lines.Add($"mem[{fmt a}] = {fmt v}")
+      | Stmt.InterCJmp(c,t,f,_) -> lines.Add($"if {fmt c} goto {fmt t} else goto {fmt f}")
+      | Stmt.InterJmp(t,_,_) -> lines.Add($"goto {fmt t}")
+      | Stmt.ISMark _ | Stmt.IEMark _ -> ()
+      | _ -> lines.Add(PrettyPrinter.ToString st)
+    if ins.IsRET then "return"
+    elif ins.IsCall then
+      let mutable dest = 0UL
+      if ins.DirectBranchTarget(&dest) then $"call sub_{dest:x}()"
+      else ins.Disasm()
+    elif lines.Count=0 then ins.Disasm()
+    else String.Join("; ",lines)
+  member _.Error = snd lifted.Value
+  member _.Line(i:int) = PrettyPrinter.ToString ((fst lifted.Value)[i])
+  // A negative IR cursor commits the current instruction and transfers to VA.
+  member _.Step(i:int,s:IState) =
+    let ir = fst lifted.Value
+    let pc = ins.Address
+    let eval = Eval.eval s pc
+    let next = struct (i+1,pc)
+    let finish dst = struct (-1,dst)
+    let choose c a b = if s.Choose(eval c,PrettyPrinter.ToString c) then a else b
+    let jump = function
+      | Expr.JmpDest(label,_) ->
+        let idx = ir |> Array.findIndex (function Stmt.LMark(l,_) -> l=label | _ -> false)
+        struct(idx,pc)
+      | _ -> invalidOp "InvalidLabel"
+    match ir[i] with
+    | Stmt.ISMark _ | Stmt.LMark _ -> next
+    | Stmt.IEMark _ -> finish (pc+uint64 ins.Length)
+    | Stmt.Put(dst,x,_) ->
+      let key =
+        match dst with
+        | Expr.Var(_,_,name,_) -> name
+        | Expr.TempVar(_,id,_) -> $"#{id}"
+        | _ -> invalidOp "UnsupportedDestination"
+      s.Put(key,eval x)
+      next
+    | Stmt.Store(Endian.Little,addr,x,_) ->
+      s.Store((eval addr).Require(),eval x)
+      next
+    | Stmt.Jmp(dst,_) -> jump dst
+    | Stmt.CJmp(c,a,b,_) -> jump (choose c a b)
+    | Stmt.InterJmp(dst,_,_) -> finish ((eval dst).Require())
+    | Stmt.InterCJmp(c,a,b,_) -> finish ((eval (choose c a b)).Require())
+    | Stmt.SideEffect(effect,_) -> invalidOp $"SideEffect/{effect}"
+    | Stmt.ExternalCall _ -> invalidOp "ExternalCall"
+    | _ -> invalidOp "UnsupportedStatement"
 
-module private Pruner =
-  // Cheap path feasibility check: retain blocks whose branch predicate is not a
-  // compile-time false constant. This is intentionally conservative.
-  let shouldKeep (text: string) =
-    not (text.Contains("false", StringComparison.OrdinalIgnoreCase) || text.Contains("unreachable", StringComparison.OrdinalIgnoreCase))
-
-type Engine(root: string) =
-  let hot = ConcurrentDictionary<AnalysisHandle, AnalysisSlice>()
-  let cold = Path.Combine(root, "cold")
-  let mutable disposed = false
-  do Directory.CreateDirectory(cold) |> ignore
-
-  member _.Open(path: string, isa: string, offset: uint64, length: int) : AnalysisSlice =
-    if disposed then invalidOp "engine is disposed"
-    let handle = Guid.NewGuid().ToString("N")
-    let now = DateTimeOffset.UtcNow
-    let slice =
-      { Handle = handle; Path = path; Isa = isa; Offset = offset; Length = length
-        CreatedUtc = now; LastUsedUtc = now; Summary = $"{isa} slice at 0x{offset:X}, {length} bytes" }
-    hot[handle] <- slice
-    slice
-
-  member _.Get(handle: AnalysisHandle) =
-    match hot.TryGetValue(handle) with
-    | true, value -> Some value
-    | _ ->
-      let file = Path.Combine(cold, handle + ".json")
-      if File.Exists(file) then
-        JsonSerializer.Deserialize<AnalysisSlice>(File.ReadAllText(file)) |> Option.ofObj
-      else None
-
-  member this.Disassemble(handle: AnalysisHandle) =
-    match this.Get(handle) with
-    | None -> Error "unknown analysis handle"
-    | Some slice ->
-      // Keep the B2R2 construction in the engine boundary. The adapter is kept
-      // small so callers never load unrelated binary regions into memory.
-      let isaValue = ISA slice.Isa
-      let bytes = File.ReadAllBytes(slice.Path)
-      let available = max 0 (bytes.Length - int slice.Offset)
-      let take = min slice.Length available
-      let image = bytes[int slice.Offset .. int slice.Offset + take - 1]
-      let b2r2Handle = BinHandle(image, isaValue)
-      let lifter = b2r2Handle.NewLiftingUnit()
-      let lines =
-        [ for i in 0 .. max 0 (take - 1) do
-            let text =
-              try
-                let instruction = lifter.ParseInstruction(uint64 i)
-                sprintf "%A" (lifter.LiftInstruction instruction)
-              with _ -> $"db 0x{image[i]:X2}"
-            if Pruner.shouldKeep text then
-              yield { Address = slice.Offset + uint64 i; Text = text; IsPruned = false } ]
-      Ok lines
-
-  member this.Summary(handle: AnalysisHandle) =
-    this.Get(handle) |> Option.map (fun x -> {| handle = x.Handle; summary = x.Summary; hot = hot.ContainsKey(handle) |})
-
-  member _.Unload(handle: AnalysisHandle, persist: bool) =
-    match hot.TryRemove(handle) with
-    | true, slice when persist ->
-        File.WriteAllText(Path.Combine(cold, handle + ".json"), JsonSerializer.Serialize(slice))
-        true
-    | true, _ -> true
-    | _ -> false
-
-  member _.ImportUeJmap(path: string) = UeJmap.import path
-
-  interface IDisposable with
-    member _.Dispose() = disposed <- true
-
+type Decoder() =
+  let isa = ISA "amd64"
+  let parser = GroundWork.CreateParser(BinReader.Init Endian.Little,isa)
+  let regs = GroundWork.CreateRegisterFactory isa
+  member _.Decode(bytes:ReadOnlySpan<byte>,va:uint64) =
+    let ins =
+      try parser.Parse(bytes,va)
+      with
+      | :? IndexOutOfRangeException | :? ArgumentOutOfRangeException -> invalidOp "TruncatedInstruction"
+      | ex -> invalidOp ("DecodeFailed/" + ex.GetType().Name + "/" + ex.Message)
+    if ins.Length=0u || int ins.Length>bytes.Length then invalidOp "TruncatedInstruction"
+    // Per-instruction builder keeps temporary IDs deterministic after eviction.
+    Instruction(ins,fun () -> ins.Translate(GroundWork.CreateBuilder(isa,regs)))

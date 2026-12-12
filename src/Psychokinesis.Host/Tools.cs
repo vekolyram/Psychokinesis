@@ -1,0 +1,69 @@
+using System.Text.Json.Nodes;
+
+record Tool(string Description, string Parameters)
+{
+    public static readonly Dictionary<string, Tool> All = new()
+    {
+        ["stats"] = new("Process memory, cumulative managed allocation and page counts.", ""),
+        ["image_open"] = new("Reuse a read-only AMD64 PE at its preferred base.", "path! base"),
+        ["image_close"] = new("Close an image if all consumers have been unloaded.", "handle!"),
+        ["image_read"] = new("Inspect up to 4096 bytes from the base image by VA, without overlay.", "handle! va! length"),
+        ["image_translate"] = new("Convert a VA or file offset. Null offset denotes zero-fill.", "handle! va offset"),
+        ["summary"] = new("Show resource metadata and stop state.", "handle!"),
+        ["resource_list"] = new("List live handles and dirty page counts.", "cursor limit"),
+        ["unload"] = new("Release a non-image handle. Optional persist saves first.", "handle! persist"),
+        ["disassemble"] = new("Decode from VA by instruction length. Optional LowUIR and block stop.", "handle! va length limit block ir jmap timeout_ms"),
+        ["decompile"] = new("Local LowUIR pseudocode, one block by default. Set linear to continue.", "handle! va length limit linear ir jmap timeout_ms"),
+        ["cfg"] = new("Reachable blocks with LowUIR pseudocode and successors. Follow branches inside the requested interval, stop at returns, do not enter calls.", "handle! va length limit jmap timeout_ms"),
+        ["xref"] = new("Direct calls, jumps and static memory references in a VA range. Filter by target for incoming references. Continue at endExclusive.", "handle! va length limit cursor target jmap timeout_ms"),
+        ["slice_read"] = new("Read an immutable analysis slice.", "handle!"),
+        ["frame_create"] = new("Create Windows x64 guest. args are integer strings. regions map address and size. inputs set address, size in bytes and value.", "handle! va args regions inputs"),
+        ["snapshot_create"] = new("Freeze frame including pending event.", "handle!"),
+        ["snapshot_fork"] = new("Make an independent copy-on-write frame from a snapshot.", "handle!"),
+        ["memory_read"] = new("Inspect 1/2/4/8 bytes without triggering watches.", "handle! address! size"),
+        ["memory_patch"] = new("Change a frame at an instruction boundary. Supply value or unknown.", "handle! address! size value unknown"),
+        ["watch_write"] = new("Stop before store. Supply address and size, or jmap handle, full type, field and object VA.", "handle! address size mask jmap type field object index"),
+        ["watch_clear"] = new("Remove write watches.", "handle!"),
+        ["run"] = new("Bounded LowUIR VM. Supply choice only at SymbolicBranch.", "handle! max_steps timeout_ms max_depth choice"),
+        ["resume"] = new("Resolve a pending write exactly once. skip suppresses the store.", "handle! event! skip"),
+        ["events"] = new("Read a page of branch and write events.", "handle! cursor limit"),
+        ["registers"] = new("Read registers, flags and temporaries.", "handle! cursor limit"),
+        ["slice_diff"] = new("Compare traces and pending writes of two frames.", "handle! other!"),
+        ["save"] = new("Atomically archive frame, snapshot or slice. Returns archive ID.", "handle!"),
+        ["restore"] = new("Restore one archive against a matching image handle.", "handle! id!"),
+        ["archive_list"] = new("Page through saved IDs.", "cursor limit"),
+        ["archive_info"] = new("Read one archive manifest.", "id!"),
+        ["archive_delete"] = new("Delete one persistent archive.", "id!"),
+        ["ue_import"] = new("Index a jmap against an image handle.", "handle! path!"),
+        ["ue_coverage"] = new("Compare distinct jmap RVAs against PE runtime function boundaries on demand.", "handle!"),
+        ["ue_search"] = new("Find full paths by substring on a jmap handle.", "handle! query! cursor limit"),
+        ["ue_type"] = new("Describe type or function by full object path.", "handle! type!"),
+        ["ue_fields"] = new("Include inherited fields. Filter by byte offset for reverse lookup.", "handle! type! offset cursor limit"),
+        ["ue_functions"] = new("Find all reflected functions at an executable VA.", "handle! va! cursor limit")
+    };
+    static object Property(string key) => key switch
+    {
+        "length" or "size" or "max_steps" or "timeout_ms" or "max_depth" or "cursor" or "limit" or "index" => new { type = "integer", minimum = 0 },
+        "choice" or "skip" or "persist" or "block" or "linear" or "ir" or "unknown" => new { type = "boolean" },
+        "args" => new { type = "array", items = new { type = "string" }, maxItems = 128 },
+        "regions" or "inputs" => new { type = "array", items = new { type = "object", properties = new { address = new { type = "string" }, size = new { type = "integer" }, value = new { type = "string" }, unknown = new { type = "boolean" } }, required = new[] { "address", "size" } } },
+        "va" or "address" or "offset" or "base" or "object" or "mask" or "target" or "value" => new { type = "string", description = "0x-prefixed hex or decimal string" },
+        _ => new { type = "string" }
+    };
+    public object Schema(string name)
+    {
+        var args = Parameters.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        return new
+        {
+            name,
+            description = Description,
+            inputSchema = new
+            {
+                type = "object",
+                properties = args.ToDictionary(a => a.TrimEnd('!'), a => Property(a.TrimEnd('!'))),
+                required = args.Where(a => a.EndsWith('!')).Select(a => a[..^1]),
+                additionalProperties = false
+            }
+        };
+    }
+}

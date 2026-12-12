@@ -1,31 +1,98 @@
-# Psychokinesis
+# Psychokinesis · 意念力
 
-Psychokinesis is a performance-first reverse-engineering MCP server. It uses
-B2R2 as the F# binary-analysis backend and exposes a small C# JSON-RPC/MCP
-surface over stdio. Analysis is addressed by opaque handles so an AI client can
-load only the slices it needs and explicitly unload cold state.
+面向本地 Windows x64 PE 的 stdio MCP 服务。C# 管理映像、执行现场、按需索引和归档，F# 用 B2R2 0.10.1 解码并解释 LowUIR。客户代码只在 VM 内运行。服务不会启动目标 EXE、加载目标 DLL 或将系统调用传给宿主。
 
-## Design
+## 启动
 
-- **C# host**: one long-lived process, request/response JSON-RPC over stdin/stdout.
-- **F# engine**: B2R2 parsing/lifting façade, lightweight symbolic pruning, and
-  Unreal Engine reflection import adapted from `jmap/ue_binja`.
-- **Storage**: an in-memory hot cache with a FASTER-compatible store boundary;
-  cold, important results are serialized to disk and reopened by handle.
-- **Plugins**: manifest-based plugins with a managed `IReversePlugin` contract.
-
-This repository is an initial vertical slice. It deliberately keeps the MCP
-protocol dependency-free and leaves the B2R2 API behind a narrow adapter so the
-backend can be upgraded without changing the wire protocol.
-
-## Build
+需要 .NET 10 SDK。从仓库根目录构建。
 
 ```powershell
-dotnet build Psychokinesis.sln
-dotnet run --project src/Psychokinesis.Host
+dotnet build Psychokinesis.slnx -c Release
+dotnet src/Psychokinesis.Host/bin/Release/net10.0/Psychokinesis.Host.dll
 ```
 
-The host currently exposes `tools/list`, `analysis/open`,
-`analysis/disassemble`, `analysis/summary`, `analysis/unload`, and
-`plugin/ue-jmap/import` methods.
+在 MCP 客户端配置中替换 DLL 的绝对路径。启动后 stdin/stdout 使用逐行 JSON-RPC。工具返回的第一个 text 内容块是 JSON，业务失败时 isError 为 true。
 
+```json
+{
+  "mcpServers": {
+    "psychokinesis": {
+      "command": "dotnet",
+      "args": ["D:/path/to/Psychokinesis/src/Psychokinesis.Host/bin/Release/net10.0/Psychokinesis.Host.dll"]
+    }
+  }
+}
+```
+
+协议版本为 2025-06-18，支持 initialize、notifications/initialized、tools/list、tools/call、ping 和 notifications/cancelled。单个工作队列按顺序修改状态，输入线程独立接收取消。建议用十六进制字符串传 64 位地址、整数值和掩码。size 使用字节，length 指代码范围的字节数。
+
+## 从地址到局部解释
+
+| 工具 | 用法 |
+| --- | --- |
+| image_open / summary / image_close | 按规范路径复用只读映像。首选基址装载。占用中关闭会列出子句柄。 |
+| image_translate / image_read | 文件偏移与 VA 互转、读取映像。虚拟补零区没有文件偏移。 |
+| disassemble | 按机器指令长度前进。ir=true 展开 LowUIR。irFrom、irEnd 是本次切片内的半开区间。 |
+| decompile | 默认到基本块结束，linear=true 线性继续。寄存器级伪代码会折叠临时量和常规标志更新，精确语义以 IR 为准。 |
+| cfg | 从入口递归跟随界内的直接分支，返回基本块、伪代码、后继、未解析或越界出口。调用显示在原块，不进入被调函数。 |
+| xref | 在给定 VA 与 length 内建立双向索引。省略 target 查看直接跳转、调用、静态内存引用和未解析转移。指定 target 查看该范围内的入引用。 |
+| slice_read / unload | 单独读取或释放分析切片。unload 不关闭映像。 |
+| resource_list / stats | 分页查看依赖、脏页和内存开销。 |
+
+xref 每次最多扫描 64 KiB，从调用方给定的指令边界开始。相同区间的不同目标共用索引，首次扫描也不提升 IR。先按 next 继续同一页查询，再按 endExclusive 继续下一个范围。遇到坏字节时应提供下一个可信入口。没有命中仅表示已覆盖范围内没有可解析引用。线性扫描不能可靠区分代码与嵌入数据。cfg 适合查看有分支和汇合的局部函数。两者均不恢复未知间接目标。
+
+## 重放一次字段写入
+
+先运行 tests/build-fixture.ps1 生成小型 MSVC 示例。以下表格列出 tools/call 的 name 与 arguments。用返回的句柄替换 I、F、S、A、B。
+
+| 工具 | arguments |
+| --- | --- |
+| image_open | `{"path":"D:/path/to/Psychokinesis/.local/scenario.exe"}` |
+| frame_create | `{"handle":"I","args":["0x200000","3"],"regions":[{"address":"0x200000","size":128}],"inputs":[{"address":"0x200000","size":4,"value":"0"},{"address":"0x200004","size":4,"value":"10"}]}` |
+| watch_write | `{"handle":"F","address":"0x200004","size":4}` |
+| snapshot_create | `{"handle":"F"}` |
+| snapshot_fork（两次） | `{"handle":"S"}` |
+| memory_patch | `{"handle":"B","address":"0x200000","value":"1"}` |
+| run（分别调用） | `{"handle":"A","timeout_ms":1000}`、`{"handle":"B","timeout_ms":1000}` |
+| slice_diff | `{"handle":"A","other":"B"}` |
+| resume | `{"handle":"A","event":"上一步 run 返回的 eventId"}` |
+
+A、B 应分别显示 10 → 13、10 → 7。暂停时 memory_read 仍返回 10。resume 只处理这一次写入，之后用 run 继续。skip=true 会跳过本次写入并记录人工干预。修改待写入操作数会撤销当前指令内尚未提交的寄存器变化，旧事件失效。当前指令已产生其他写入或新路径假设时，需要从更早快照重放。要改变先前的分支决策，也应从读取输入之前重放。
+
+- frame_create 支持整数和指针参数，自动准备 Windows x64 栈、影子空间和返回哨兵。未提供的寄存器和映射内存保持未知。未映射访问、代码写、外部副作用及不支持的语义会暂停。
+- 仅实现 1–64 位整数表达式和 1、2、4、8 字节访存。没有完整浮点、向量、操作系统或 UE 运行时模型。
+- 已知位、定宽常量和区间上下界能证明的条件才会自动选择。SymbolicBranch 时可冻结现场，派生两支并分别给 run 传 choice=true/false。它记录假设与重复条件，不使用 SMT。事件按分支和写入比较，未记录的静默指令不计入公共前缀。
+- registers、events 分页查看现场。watch_clear 清空观察点。默认每批 10,000 条 IR、100 ms、符号深度 4。首次 JIT 也消耗时间，超时后可继续。每现场保留前 4096 个事件，之后标记 truncated。
+
+## UE 反射
+
+先 image_open，再以映像句柄和 jmap 文件路径调用 ue_import。导入时只读映射 JSON，逐对象记录文件区间，导入后释放映射，持有只读文件直到 unload。使用 jmap 句柄调用 ue_search、ue_type、ue_fields、ue_functions。ue_fields 传 offset 可以反查基类、数组或相同字节上的多个字段。按名称观察可传以下参数。
+
+```json
+{"handle":"F","jmap":"J","type":"/Script/Test.Example","field":"flag","object":"0x200000"}
+```
+
+字段偏移来自反射数据，实例地址由场景提供。固定数组用 index，布尔位域仅在对应位可能改变时暂停。函数地址按原基址换算，ue_coverage 可选读取 PE 异常目录并汇总重合情况。ue_type 的 candidateVa 表示换算结果，functionVa 还需要匹配运行时函数起点。叶函数可能没有记录。名称、RVA 和入口重合均不能证明构建一致。静态视图的反射名称只作候选。遇到大量 insideOtherFunctions 时，请避免将这些名称作为确定事实。
+
+## 生命周期与存储
+
+每个进程最多 8 个活动现场，2048 个资源。热解码与 x-ref 索引按估计成本共享 64 MiB。4 KiB 写时复制页按客户地址空间计量，每个现场最多 4096 页，全局最多 16384 个不同页。元数据、私有现场和返回切片另占内存。达到限额时用 resource_list 定位资源，再显式 unload。客户端需要主动释放不再使用的切片。
+
+save 归档现场、快照或分析切片，返回独立 ID。也可 unload 并传 persist=true。首次保存对映像内容计算 SHA-256。Brotli 数据写入并校验后，最后发布清单。重启后 image_open，再 restore 传映像句柄和 id。恢复的现场是只读快照，snapshot_fork 后可继续。映像内容、基址或引擎格式不匹配时拒绝恢复。archive_list、archive_info、archive_delete 管理归档。快照内已解析的字段观察点可独立工作，新名称查询需要重新导入 jmap。
+
+默认目录为本地应用数据下的 Psychokinesis/vault，可用 PK_DATA 指定。持久化依据是磁盘清单和数据块。热目录默认用字典，PK_FASTER=1 改用可按清单重建的 FASTER 索引。两种方式只读取请求的清单。归档含模拟内存，只应从本机可信目录恢复。
+
+## 复现
+
+Node.js 测试仅使用标准库。MSVC 用例需要 Visual Studio 的 x64 C++ 工具。自有样本仅从命令行传入。
+
+```powershell
+node tests/smoke.mjs
+node tests/limits.mjs
+./tests/build-fixture.ps1
+node tests/msvc.mjs
+node tests/kards.mjs "路径/程序.exe" "路径/反射.jmap"
+node tests/bench.mjs
+```
+
+bench 对比 24 个小归档的恢复与查询，另外测量局部分析和空循环。结果含本机 stdio 开销，不能外推大型游戏函数的执行速度。测试用 EXE 只作输入，不运行。

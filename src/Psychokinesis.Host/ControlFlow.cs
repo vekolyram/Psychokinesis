@@ -1,0 +1,94 @@
+using System.Diagnostics;
+using System.Text.Json.Nodes;
+using Psychokinesis.Engine;
+using static Wire;
+
+// Discover actual successors first. A back-edge may split an earlier block.
+static class ControlFlow
+{
+    public static Slice Recover(Image image, JsonObject p, Jmap? ue, CancellationToken ct)
+    {
+        ulong start = p.A("va", image.Entry), end = checked(start + (uint)p.N("length", 4096, 65536));
+        int limit = p.N("limit", 128, 512);
+        long until = Stopwatch.GetTimestamp() + p.N("timeout_ms", 1000, 10000) * Stopwatch.Frequency / 1000;
+        var work = new Queue<ulong>();
+        var leaders = new HashSet<ulong>();
+        var code = new SortedDictionary<ulong, Instruction>();
+        var exits = new Dictionary<ulong, string>();
+        var overlap = new HashSet<ulong>();
+        int budget = 22500;
+        void Queue(ulong target)
+        {
+            if (target < start || target >= end) exits[target] = "outside";
+            else if (leaders.Add(target)) work.Enqueue(target);
+        }
+        Queue(start);
+        while (work.TryDequeue(out var pc))
+        {
+            while (!code.ContainsKey(pc))
+            {
+                ct.ThrowIfCancellationRequested();
+                if (code.Count >= limit || budget < 256) { exits[pc] = "budget"; break; }
+                if (Stopwatch.GetTimestamp() >= until) { exits[pc] = "timeout"; break; }
+                if (overlap.Contains(pc)) { exits[pc] = "overlapping instruction"; break; }
+                Instruction ins;
+                try { ins = image.Decode(pc); }
+                catch (Exception e) when (e is VmStop or InvalidOperationException) { exits[pc] = e.Message; break; }
+                ulong next = pc + ins.Length;
+                if (next > end) { exits[pc] = "partial"; break; }
+                if (Enumerable.Range(1, (int)ins.Length - 1).Any(i => code.ContainsKey(pc + (uint)i)))
+                { exits[pc] = "overlapping instruction"; break; }
+                int cost = Element(Line(ins)).GetRawText().Length + 2;
+                if (cost > budget) { exits[pc] = "output"; break; }
+                budget -= cost;
+                code.Add(pc, ins);
+                for (ulong i = pc + 1; i < next; i++) overlap.Add(i);
+                if (ins.IsReturn) break;
+                if (ins.Branch && !ins.IsCall)
+                {
+                    if (ins.Target.HasValue) Queue(ins.Target.Value);
+                    else exits[pc] = "unresolved transfer";
+                    if (ins.Conditional) Queue(next);
+                    break;
+                }
+                if (next == end) { exits[next] = "outside"; break; }
+                pc = next;
+            }
+        }
+        object Line(Instruction i) => new
+        {
+            va = Hex(i.Address),
+            text = i.Error == "" ? i.Pseudo() : "unsupported: " + i.Text,
+            callCandidates = i.IsCall && i.Target.HasValue ? ue?.Names(i.Target.Value).Take(2) : null
+        };
+        var blocks = new List<object>();
+        foreach (var head in leaders.Order())
+        {
+            if (!code.ContainsKey(head)) continue;
+            ulong pc = head;
+            List<object> lines = [];
+            List<string> successors = [];
+            while (code.TryGetValue(pc, out var ins))
+            {
+                lines.Add(Line(ins));
+                pc += ins.Length;
+                if (ins.IsReturn) break;
+                if (ins.Branch && !ins.IsCall)
+                {
+                    if (ins.Target.HasValue) successors.Add(Hex(ins.Target.Value));
+                    if (ins.Conditional) successors.Add(Hex(pc));
+                    break;
+                }
+                if (leaders.Contains(pc) || !code.ContainsKey(pc)) { successors.Add(Hex(pc)); break; }
+            }
+            blocks.Add(new { label = Hex(head), lines, successors });
+        }
+        return new("cfg", Element(new
+        {
+            entry = Hex(start),
+            instructions = code.Count,
+            blocks,
+            exits = exits.Select(x => new { va = Hex(x.Key), reason = x.Value })
+        }));
+    }
+}

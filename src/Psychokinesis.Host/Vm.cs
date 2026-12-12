@@ -1,0 +1,145 @@
+using System.Diagnostics;
+using Psychokinesis.Engine;
+
+sealed class Vm(Image image, State state, Func<int> pages) : IState
+{
+    public readonly Memory Mem = new(image, state, pages);
+    bool? choice;
+    int depthLimit;
+    public Word Get(string name, int bits)
+    {
+        if (state.Registers.TryGetValue(name, out var v))
+            return v.Bits == bits ? v : throw new VmStop("RegisterWidthMismatch");
+        if (name.StartsWith('#')) throw new VmStop("UndefinedTemporary");
+        return new(bits, 0, 0, (int)Origin.Symbol, "reg." + name);
+    }
+    public Word Fresh(int bits) => new(bits, 0, 0, (int)Origin.Symbol, "undef" + (++state.FreshId));
+    public void Put(string name, Word value)
+    {
+        if (!name.StartsWith('#')) state.Before.TryAdd(name, state.Registers.GetValueOrDefault(name));
+        state.Registers[name] = value;
+    }
+    public void Rewind()
+    {
+        if (state.Ir == 0 && state.Pending == null) return;
+        if (state.InstructionVersion != state.Version || state.Depth != state.DepthStart)
+            throw new VmStop("Prior effects in this instruction: fork a pre-instruction snapshot");
+        foreach (var (key, old) in state.Before)
+            if (old == null) state.Registers.Remove(key); else state.Registers[key] = old;
+        foreach (var key in state.Registers.Keys)
+            if (key.StartsWith('#')) state.Registers.Remove(key);
+        state.Events.RemoveRange(state.EventStart, state.Events.Count - state.EventStart);
+        state.Ir = 0;
+        state.Pending = null;
+        state.Stop = "Ready";
+    }
+    public Word Load(ulong address, int bits) => Mem.Read(address, bits);
+    public void Store(ulong addr, Word value)
+    {
+        Mem.Validate(addr, value.Bits);
+        var old = Mem.Read(addr, value.Bits);
+        if (state.Depth > 0) value = new(value.Bits, value.Value, value.Known, value.Source | (int)Origin.Assumption, value.Formula);
+        var w = Mem.Match(addr, old, value);
+        var ev = new Trace("write", state.Pc, state.Ir, image.Decode(state.Pc).Line(state.Ir), addr, old, value, null, w?.Field ?? "");
+        if (w != null)
+        {
+            state.Pending = new(Guid.NewGuid().ToString("N"), state.Version, ev);
+            throw new VmStop("WatchpointHit");
+        }
+        Mem.Write(addr, value, Origin.Store);
+        state.Log(ev);
+    }
+    public bool Choose(Word cond, string expr)
+    {
+        bool take;
+        string reason;
+        if (cond.Concrete) { take = cond.Value != 0; reason = "proven by known bits/bounds"; }
+        else if (cond.Formula.Length > 0 && state.Conditions.TryGetValue(cond.Formula, out take))
+            reason = "prior assumption";
+        else
+        {
+            if (!choice.HasValue || state.Depth >= depthLimit)
+            {
+                state.Log(new("choice", state.Pc, state.Ir, expr, 0, null, cond, null, ""));
+                throw new VmStop(state.Depth >= depthLimit ? "DepthLimit" : "SymbolicBranch");
+            }
+            take = choice.Value;
+            choice = null;
+            if (cond.Formula.Length > 0) state.Conditions[cond.Formula] = take;
+            state.Depth++;
+            reason = "user assumption";
+        }
+        state.Log(new("branch", state.Pc, state.Ir, expr + " / " + reason, 0, null, cond, take, ""));
+        return take;
+    }
+    public void Init(ulong[] args)
+    {
+        Mem.Map(State.Stack, 0x10000);
+        const ulong rsp = State.Stack + 0xf008;
+        Put("RSP", Memory.Num(rsp, 64, Origin.Stack));
+        Mem.Write(rsp, Memory.Num(State.Sentinel, 64, Origin.Stack), Origin.Stack);
+        string[] names = ["RCX", "RDX", "R8", "R9"];
+        for (int i = 0; i < args.Length; i++)
+        {
+            var arg = Memory.Num(args[i], 64, Origin.Input);
+            if (i < 4) Put(names[i], arg);
+            else Mem.Write(rsp + 8 + (uint)i * 8, arg, Origin.Input);
+        }
+    }
+    public void Resume(string id, bool skip)
+    {
+        var pending = state.Pending;
+        if (pending == null || pending.Id != id || pending.Version != state.Version) throw new VmStop("StaleEvent");
+        var ev = pending.Event;
+        if (!skip) Mem.Write(ev.Address, ev.Value!, Origin.Store);
+        state.Log(skip ? ev with { Kind = "skipped", Detail = "manual skip" } : ev);
+        state.Pending = null;
+        state.Ir++;
+        state.Steps++;
+        state.Stop = "Ready";
+    }
+    public void Run(int steps, int ms, int depth, bool? branch, CancellationToken ct)
+    {
+        if (state.Pending != null) throw new VmStop("ResolvePendingWriteFirst");
+        if (branch.HasValue && state.Stop is not ("SymbolicBranch" or "DepthLimit"))
+            throw new VmStop("NoBranchPending");
+        depthLimit = depth;
+        choice = branch;
+        long until = Stopwatch.GetTimestamp() + ms * Stopwatch.Frequency / 1000;
+        Instruction? ins = null;
+        try
+        {
+            for (int i = 0; i < steps; i++)
+            {
+                if (ct.IsCancellationRequested) { state.Stop = "Cancelled"; return; }
+                if (state.Pc == State.Sentinel) { state.Stop = "Returned"; return; }
+                if (Stopwatch.GetTimestamp() >= until) { state.Stop = "Timeout"; return; }
+                ins ??= image.Decode(state.Pc);
+                if (ins.Count == 0) throw new VmStop("LiftUnsupported/" + ins.Error);
+                if (state.Ir == 0)
+                {
+                    state.Before.Clear();
+                    state.InstructionVersion = state.Version;
+                    state.EventStart = state.Events.Count;
+                    state.DepthStart = state.Depth;
+                }
+                var (ir, pc) = ins.Step(state.Ir, this);
+                state.Steps++;
+                if (ir < 0)
+                {
+                    state.Completed++;
+                    state.Before.Clear();
+                    foreach (var k in state.Registers.Keys)
+                        if (k.StartsWith('#')) state.Registers.Remove(k);
+                    state.Pc = pc;
+                    state.Ir = 0;
+                    ins = null;
+                }
+                else state.Ir = ir;
+            }
+            state.Stop = "BudgetExhausted";
+        }
+        catch (Exception e) when (e is VmStop or InvalidOperationException or OverflowException)
+        { state.Stop = e.Message; }
+    }
+}

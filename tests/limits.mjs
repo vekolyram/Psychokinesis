@@ -1,0 +1,72 @@
+import {client,fixture} from './client.mjs';
+import fs from 'node:fs';
+import os from 'node:os';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+const dir=fs.mkdtempSync(join(os.tmpdir(),'pk-limits-'));
+const db=join(dir,'db'),path=fixture(dir);
+fs.writeFileSync(db,'a file instead of directory');
+const c=client(db),call=c.call;
+try{
+ await c.init();
+ const {handle}=await call('image_open',{path});
+ const sample=await call('frame_create',{handle,args:['0x500000','3'],
+  regions:[{address:'0x500000',size:4096}],
+  inputs:[{address:'0x500000',size:4,value:'0'},{address:'0x500004',size:4,value:'10'},
+   {address:'0x500fff',size:1,value:'0x23'}]});
+ const f=sample.handle;
+ await assert.rejects(call('unload',{handle:f,persist:true}));
+ assert.equal((await call('summary',{handle:f})).stop,'Ready');
+ fs.unlinkSync(db);
+ await assert.rejects(call('memory_patch',{handle:f,address:'0x500fff',size:2,value:'65535'}),/Unmapped/);
+ assert.equal((await call('memory_read',{handle:f,address:'0x500fff',size:1})).value,'0x23');
+ await assert.rejects(call('memory_patch',{handle:f,address:'0x140001000',size:1,value:'1'}),/CodeWrite/);
+ const zero=await call('memory_read',{handle:f,address:'0x140003450'});
+ assert.equal(zero.source,'ZeroFill');
+ const unknown=await call('memory_read',{handle:f,address:'0x500100'});
+ assert.equal(unknown.knownMask,'0x0');
+ await call('memory_patch',{handle:f,address:'0x500101',size:1,value:'255'});
+ assert.equal((await call('memory_read',{handle:f,address:'0x500100'})).knownMask,'0xff00');
+ await call('watch_write',{handle:f,address:'0x500004'});
+ const a=await call('run',{handle:f,timeout_ms:1500});
+ assert.equal(a.pending.value.value,'0xd');
+ await call('memory_patch',{handle:f,address:'0x500004',value:'20'});
+ await assert.rejects(call('resume',{handle:f,event:a.eventId}),/Stale/);
+ const b=await call('run',{handle:f});
+ assert.equal(b.pending.value.value,'0x17');
+ const dense=(await call('frame_create',{handle,regions:[{address:'0x600000',size:4096}],
+   inputs:Array.from({length:40},(_,i)=>({address:String(0x600000+i*8),size:8,value:'0xffffffffffffffff'}))})).handle;
+ const frozen=(await call('snapshot_create',{handle:dense})).handle;
+ await call('memory_patch',{handle:dense,address:'0x600080',value:'0'});
+ assert.equal((await call('memory_read',{handle:frozen,address:'0x600080'})).value,'0xffffffff');
+ const denseId=await call('save',{handle:frozen});
+ const denseRestore=await call('restore',{handle,...denseId});
+ assert.equal((await call('memory_read',{handle:denseRestore.handle,address:'0x600080'})).value,'0xffffffff');
+ await call('archive_delete',denseId);
+ const saved=await call('save',{handle:f});
+ fs.appendFileSync(join(db,saved.id.replaceAll('-','')+'.br'),'!');
+ await assert.rejects(call('restore',{handle,...saved}),/Corrupt/);
+ await call('archive_delete',saved);
+ const loop=(await call('frame_create',{handle,va:'0x140001120'})).handle;
+ const timeout=await call('run',{handle:loop,max_steps:1000000,timeout_ms:1});
+ assert.equal(timeout.stop,'Timeout');
+ const op=c.rpc('tools/call',{name:'run',arguments:{handle:loop,max_steps:1000000,timeout_ms:5000}});
+ c.send('notifications/cancelled',{requestId:c.lastId()});
+ assert.match((await op).content[0].text,/cancel/i);
+ const entry=await call('image_open',{path});
+ assert.equal(entry.opens,1);
+ const all=await call('resource_list');
+ for(const x of all.handles.items) if(x.handle!==handle)await call('unload',{handle:x.handle});
+ assert.equal((await call('stats')).pages,0);
+ assert.ok((await call('image_close',{handle})).closed);
+ const sparse=join(dir,'large.exe');
+ fs.copyFileSync(path,sparse);fs.truncateSync(sparse,200*1024*1024);
+ const before=await call('stats');
+ const large=(await call('image_open',{path:sparse})).handle;
+ await call('disassemble',{handle:large,length:13});
+ const after=await call('stats');
+ assert.ok(after.allocated-before.allocated<20000000);
+ assert.ok((await call('summary',{handle:large})).readBytes<65536);
+ console.log('PASS cancelled, timeout, partial page, failed save, corrupt restore, recompute, 200 MiB file. Allocated delta',after.allocated-before.allocated);
+ }finally{await c.close();}
+fs.unlinkSync(join(dir,'large.exe'));fs.unlinkSync(path);fs.rmdirSync(db);fs.rmdirSync(dir);

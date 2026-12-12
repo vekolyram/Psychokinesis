@@ -1,64 +1,90 @@
+using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using Psychokinesis.Engine;
+using System.Threading.Channels;
+using static Wire;
 
-var root = Path.Combine(AppContext.BaseDirectory, "data");
-using var engine = new Engine(root);
-using var metadataStore = new FasterMetadataStore(Path.Combine(root, "hot"));
-var plugins = new IReversePlugin[] { new UeJmapPlugin(engine) };
-
-string? line;
-while ((line = Console.ReadLine()) is not null)
+Console.InputEncoding = Console.OutputEncoding = new UTF8Encoding(false);
+string root = Environment.GetEnvironmentVariable("PK_DATA") ??
+    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Psychokinesis", "vault");
+using var server = new Session(root);
+var requests = Channel.CreateBounded<(JsonObject Request, CancellationTokenSource Cancel)>(128);
+var running = new ConcurrentDictionary<string, CancellationTokenSource>();
+void Send(JsonNode? id, object? result, int code = 0, string message = "")
 {
-    if (string.IsNullOrWhiteSpace(line)) continue;
-    JsonObject? request;
-    try { request = JsonNode.Parse(line)?.AsObject(); }
-    catch (JsonException ex) { Write(null, null, new { code = -32700, message = ex.Message }); continue; }
-    if (request is null) continue;
-    var id = request["id"]?.DeepClone();
-    var method = request["method"]?.GetValue<string>() ?? "";
-    var p = request["params"]?.AsObject();
-    try { Write(id, Dispatch(method, p), null); }
-    catch (Exception ex) { Write(id, null, new { code = -32000, message = ex.Message }); }
+    object output = code == 0 ? new { jsonrpc = "2.0", id, result } : new { jsonrpc = "2.0", id, error = new { code, message } };
+    Console.WriteLine(JsonSerializer.Serialize(output, Json));
 }
-
-object Dispatch(string method, JsonObject? p) => method switch
+object Call(JsonObject p, CancellationToken ct)
 {
-    "initialize" => new { protocolVersion = "2025-06-18", serverInfo = new { name = "Psychokinesis", version = "0.1.0" } },
-    "tools/list" => new { tools = new[] {
-        new { name = "analysis/open", description = "Open a narrow binary slice", inputSchema = new { type = "object" } },
-        new { name = "analysis/disassemble", description = "Disassemble one loaded slice", inputSchema = new { type = "object" } },
-        new { name = "analysis/summary", description = "Read one slice summary", inputSchema = new { type = "object" } },
-        new { name = "analysis/unload", description = "Unload a slice, optionally persisting it", inputSchema = new { type = "object" } },
-        new { name = "plugin/ue-jmap/import", description = "Import UE reflection jmap metadata", inputSchema = new { type = "object" } }
-    } },
-    "analysis/open" => OpenSlice(p, engine, metadataStore),
-    "analysis/disassemble" => engine.Disassemble(p!["handle"]!.GetValue<string>()),
-    "analysis/summary" => engine.Summary(p!["handle"]!.GetValue<string>()) ?? throw new KeyNotFoundException("unknown handle"),
-    "analysis/unload" => engine.Unload(p!["handle"]!.GetValue<string>(), p["persist"]?.GetValue<bool>() ?? true),
-    "plugin/ue-jmap/import" => plugins[0].Run(p!["path"]!.GetValue<string>()),
-    _ => throw new NotSupportedException($"Unknown method: {method}")
-};
-
-static object OpenSlice(JsonObject? p, Engine engine, FasterMetadataStore metadata)
-{
-    var slice = engine.Open(p!["path"]!.GetValue<string>(), p["isa"]?.GetValue<string>() ?? "amd64", p["offset"]?.GetValue<ulong>() ?? 0, p["length"]?.GetValue<int>() ?? 4096);
-    metadata.Put(slice.Handle.GetHashCode(), slice.Summary);
-    return slice;
+    string name = p.S("name");
+    if (!Tool.All.TryGetValue(name, out var tool)) throw new ArgumentException("Unknown tool " + name);
+    var args = p["arguments"]?.AsObject() ?? new();
+    try
+    {
+        var keys = tool.Parameters.Split(' ');
+        if (keys.Any(k => k.EndsWith('!') && args[k[..^1]] == null) ||
+            args.Any(k => !keys.Contains(k.Key) && !keys.Contains(k.Key + "!"))) throw new ArgumentException("Invalid tool arguments: " + tool.Parameters);
+        ct.ThrowIfCancellationRequested();
+        var data = server.Dispatch(name, args, ct);
+        return new { content = new[] { new { type = "text", text = JsonSerializer.Serialize(data, Json) } }, isError = false };
+    }
+    catch (Exception e) { return new { content = new[] { new { type = "text", text = e.Message } }, isError = true }; }
+    finally { server.Trim(); }
 }
-
-static void Write(JsonNode? id, object? result, object? error)
+// A single owner serializes mutations. The transport remains available for cancellation.
+var worker = Task.Run(async () =>
 {
-    var response = new JsonObject { ["jsonrpc"] = "2.0", ["id"] = id };
-    if (error is null) response["result"] = JsonSerializer.SerializeToNode(result);
-    else response["error"] = JsonSerializer.SerializeToNode(error);
-    Console.WriteLine(response.ToJsonString(new JsonSerializerOptions { WriteIndented = false }));
-    Console.Out.Flush();
-}
-
-interface IReversePlugin { string Name { get; } object Run(string path); }
-sealed class UeJmapPlugin(Engine engine) : IReversePlugin
+    await foreach (var (req, cancel) in requests.Reader.ReadAllAsync())
+    {
+        var id = req["id"]!;
+        try
+        {
+            var p = req["params"]?.AsObject() ?? new();
+            var method = req.S("method");
+            object response = method switch
+            {
+                "initialize" => new
+                {
+                    protocolVersion = "2025-06-18",
+                    capabilities = new { tools = new { listChanged = false } },
+                    serverInfo = new { name = "Psychokinesis", version = "0.2.0" }
+                },
+                "ping" => new { },
+                "tools/list" => new { tools = Tool.All.Select(x => x.Value.Schema(x.Key)) },
+                "tools/call" => Call(p, cancel.Token),
+                "analysis/open" or "analysis/disassemble" or "analysis/summary" or "analysis/unload" or
+                    "plugin/ue-jmap/import" => server.Dispatch(method, p, cancel.Token),
+                _ => throw new NotSupportedException("Unknown method")
+            };
+            Send(id, response);
+        }
+        catch (Exception e) { Send(id, null, e is NotSupportedException ? -32601 : -32602, e.Message); }
+        finally { running.TryRemove(id.ToJsonString(), out _); cancel.Dispose(); }
+    }
+});
+while (await Console.In.ReadLineAsync() is { } line)
 {
-    public string Name => "ue-jmap";
-    public object Run(string path) => engine.ImportUeJmap(path);
+    try
+    {
+        if (JsonNode.Parse(line) is not JsonObject req || req.S("jsonrpc", "") != "2.0" || req["method"] == null)
+        { Send(null, null, -32600, "Invalid request"); continue; }
+        if (req["id"] == null)
+        {
+            if (req.S("method") == "notifications/cancelled" && req["params"]?["requestId"] is { } key &&
+                running.TryGetValue(key.ToJsonString(), out var cts))
+                try { cts.Cancel(); } catch (ObjectDisposedException) { }
+            continue;
+        }
+        var keyId = req["id"]!.ToJsonString();
+        var token = new CancellationTokenSource();
+        if (!running.TryAdd(keyId, token)) { Send(req["id"], null, -32600, "Duplicate ID"); token.Dispose(); continue; }
+        if (!requests.Writer.TryWrite((req, token)))
+        { running.TryRemove(keyId, out _); token.Dispose(); Send(req["id"], null, -32000, "Queue full"); }
+    }
+    catch (JsonException) { Send(null, null, -32700, "Parse error"); }
+    catch (Exception e) { Send(null, null, -32600, e.Message); }
 }
+requests.Writer.Complete();
+await worker;
