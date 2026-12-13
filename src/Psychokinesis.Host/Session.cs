@@ -283,6 +283,7 @@ sealed class Session(string root) : IDisposable
                 PathSummary.Merge(states);
                 return PathSummary.Describe(states,p);
             }
+            case "ue_vslot": return new {slots=Plugin().ResolveSlot(p.S("type"),p.N("index",0,8192,0))};
             case "vtable_query": return Get<Image>(id).Vtables(p);
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct, TraceState()));
             case "ssa": return SliceResult(Ssa.Render(image, p, p["jmap"] != null ? Plugin() : null, TraceState(), ct));

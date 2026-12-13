@@ -80,6 +80,11 @@ sealed class StatementTree
             {
                 if (body[i] is If branch) { Simplify(branch.Yes); Simplify(branch.No); }
                 if (body[i] is Loop loop) Simplify(loop.Body);
+                if(body[i] is If {Yes:[Raw cleanup],No:[]} guard &&
+                   guard.Condition.Emit()=="!(rcx == 0)" &&
+                   cleanup.Text.StartsWith("release_storage(rcx); /* inferred:"))
+                    body[i]=cleanup with {Text=cleanup.Text.Replace("release_storage(rcx)","release_if_nonnull(rcx)")};
+
                 if (i + 1 >= body.Count || body[i] is not Assign a || a.Target.Emit() != "al" ||
                    body[i + 1] is not Return r || r.Result?.Emit() != "al != 0") continue;
                 var value = a.Value.Emit();

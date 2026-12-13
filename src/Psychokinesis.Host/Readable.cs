@@ -4,7 +4,7 @@ using static Ssa;
 
 // Presentation pass. Only immutable expressions (inputs, literals and named
 // call results) may be duplicated across blocks. Memory stays at its load site.
-sealed class Readable
+sealed partial class Readable
 {
     static readonly string[] Abi = ["RCX", "RDX", "R8", "R9"];
     readonly Ssa.Analysis a;
@@ -46,7 +46,7 @@ sealed class Readable
         for (int i = 0; i + 1 < count; i += 2)
         {
             if (buffer[i + 1] != 0) break;
-            if (buffer[i] == 0 && i >= 8) return "L\"" + System.Text.Encoding.Unicode.GetString(buffer[..i]) + "\"";
+            if (buffer[i] == 0 && i >= 2) return "L\"" + System.Text.Encoding.Unicode.GetString(buffer[..i]) + "\"";
             if (buffer[i] is < 32 or > 126 or 34 or 92) break;
         }
         return null;
@@ -88,6 +88,7 @@ sealed class Readable
     {
         get
         {
+            foreach(var name in boolLocals)yield return "bool "+name+";";
             foreach (var (va, name) in objects.Addresses)
                 yield return $"/* VM object: {objects.Types[va]} {name[1..]} @ {Hex(va)} */";
             foreach (var declaration in a.Stack!.Declarations(Lines))
@@ -117,7 +118,7 @@ sealed class Readable
         forwarded,
         memory = a.Stack!.Report(a, steps),
         regions = Regions.Report,
-        summaries,
+        summaries,coalesced=boolLocals,
         ancestry,
         inferred,
         inherited,
@@ -153,10 +154,16 @@ sealed class Readable
             return op.Bits == 64 || x == "0" ? x : $"u{op.Bits}({x})";
         }
         if (op.Kind != "mem") return op.Text;
+        if(op.BaseReg=="rsp" && op.Indexed==false && a.Stack?.At(pc) is {} temp && inferred.GetValueOrDefault(temp)=="FString")return temp+".Data";
         if (op.BaseReg == "rsp" && a.Stack?.At(pc) is string slot) return slot;
         var key = Id(pc, op.BaseReg);
         if (!op.Indexed && op.Displacement == 0 && args.GetValueOrDefault(key) is { Pointer: true } p && p.Size * 8 == op.Bits)
             return "*" + p.Name;
+        if(!op.Indexed && args.GetValueOrDefault(key)?.Type=="FString*" && expr.TryGetValue(key,out var text))
+        {
+            if(op.Displacement==8 && op.Bits==32)return text+"->Num";
+            if(op.Displacement==0 && op.Bits==64)return text+"->Data";
+        }
         var address = op.Text;
         if (op.BaseReg.Length > 0 && address.StartsWith(op.BaseReg) && expr.TryGetValue(key, out var baseExpr))
             address = baseExpr + address[op.BaseReg.Length..];
@@ -220,7 +227,27 @@ sealed class Readable
             var id = Def(call.Address, "RAX");
             realUses[id] = uses.GetValueOrDefault(id) - abiOnly.GetValueOrDefault(id);
         }
-        if (graph.Exits.Count == 0) Eliminate(code);
+        if(graph.Exits.Count==0)
+        {
+            // Remove copy-only phi webs whose only sinks are synthetic RAX
+            // call inputs. Keep RET for unknown/non-void functions.
+            var merges=a.Phis.ToDictionary(x=>x.Id);
+            var needed=new HashSet<string>();
+            var pending=new Stack<string>();
+            foreach(var i in code)
+                if(!i.IsCall || i.Indirect)
+                    if(!i.IsReturn || signature?.Result!="void" && signature?.Discarded!=true)
+                        pending.Push(Id(i.Address,"RAX"));
+            while(pending.TryPop(out var id))
+                if(needed.Add(id) && merges.TryGetValue(id,out var merge))
+                    foreach(var value in merge.Incoming.Values)pending.Push(value);
+            foreach(var call in code.Where(i=>i.IsCall))
+            {
+                var id=Def(call.Address,"RAX");
+                if(!needed.Contains(id))returnOnly.Add(id);
+            }
+            Eliminate(code);
+        }
         foreach (var b in graph.Blocks)
         {
             ct.ThrowIfCancellationRequested();
@@ -258,6 +285,8 @@ sealed class Readable
             lowered[site] = (item.Value is Hir.Call { Name: "FString::init" } ? null : "auto result_" + site.ToString("x"), item.Value);
         }
         Frame(graph);
+        LowerJoins(graph);
+        Cleanup(graph);
     }
     // Hide only paired Win64 saves/restores in a fixed stack frame. Keep the
     // allocation (the body can still refer to rsp) and reject dynamic frames.
@@ -365,11 +394,17 @@ sealed class Readable
         var target = Same(samples.Select(s => s.Modeled ? null : (ulong?)s.Next));
         var slot = Same(samples.Select(s => s.Load is { Bits: 64 } r && r.Value == s.Next ? (ulong?)r.Address : null));
         string? candidate = null, methodHint = null;
+        Jmap.Slot[] chain=[];
         if (i.Target == null && v.Args is [{ Kind: "mem", Indexed: false, Displacement: >= 0 and <= 65536 } mem] && mem.Displacement % 8 == 0 &&
             defs.TryGetValue(Id(pc, mem.BaseReg), out var load) && load.Native() is { Plain: true, Op: "MOV", Args: [{ Bits: 64 }, { Kind: "mem", Indexed: false, Displacement: 0, Bits: 64 } src] } &&
             src.BaseReg.Length > 0 && OriginId(Id(load.Address, src.BaseReg)) == OriginId(Id(pc, "rcx")) && Id(pc, "rcx").Length > 0)
         {
-            image.RecordSlot(pc, mem.Displacement / 8, args.GetValueOrDefault(Id(pc, "rcx"))?.Type, null, null);
+            var receiver=args.GetValueOrDefault(OriginId(Id(pc,"rcx")));
+            if(ue!=null && receiver?.Name=="self" && Signature?.OwnerPath is {} owner)
+                chain=ue.ResolveSlot(owner,(int)(mem.Displacement/8));
+            if(chain.Length>0)
+                image.RecordSlot(pc,mem.Displacement/8,receiver?.Type,Address(chain[0].Cell),Address(chain[0].Target),true);
+            else image.RecordSlot(pc, mem.Displacement / 8, receiver?.Type, null, null);
             if (specialize)
                 foreach (var s in samples.Where(s => !s.Modeled && s.Load is { Bits: 64 } r && r.Value == s.Next))
                     image.RecordSlot(pc, mem.Displacement / 8, args.GetValueOrDefault(Id(pc, "rcx"))?.Type, s.Load!.Address, s.Next);
@@ -385,7 +420,7 @@ sealed class Readable
             {
                 site = Hex(pc),
                 candidate,
-                methodHint,
+                methodHint,chain,
                 samples = samples.Length,
                 target = Show(target),
                 slot = Show(slot),
@@ -427,6 +462,7 @@ sealed class Readable
             summaries.Add(new { site = Hex(pc), target = Hex(ctor), kind = "inferred UTF16 constructor", receiver = actual[0] });
             name = "FString::init";
         }
+        if(i.Target.HasValue)Bindings[pc]=actual.ToArray();
         actual.Add("...");
         var output = Def(pc, "RAX");
         var local = $"result_{pc:x}";
@@ -458,6 +494,7 @@ sealed class Readable
             return;
         }
         string note = candidate == null ? "" : " /* virtual candidate */";
+        if(chain.Length>0)note+=" /* instance slot: "+chain[0].Target+(chain.Length>1 && chain[1].Target==chain[0].Target?" shared with parent":"")+" */";
         if (methodHint != null) note += " /* type hint: " + methodHint + " */";
         if (target.HasValue && i.Target == null) note += $" /* VM → {Hex(target.Value)} */";
         if (note.Length == 0) lowered[pc] = (consumed ? $"rax = {local}" : null, new Hir.Call(name, actual.Select(x => (Hir)new Hir.Atom(x)).ToArray()));
@@ -527,6 +564,20 @@ sealed class Readable
             Lines[body[k + 3].Address] = $"{Value(body[k + 3].Address, store)} = {select.Emit()};";
             folded += 3;
         }
+        if(v is {Op:"ADD",Args:[{Kind:"reg",Bits:64} receiver,{Kind:"imm"} offset]} &&
+            Signature?.OwnerPath is {} owner && ue!=null && args.GetValueOrDefault(Id(pc,receiver.Text))?.Name=="self" &&
+            ue.Fields(owner).Where(f=>f.Offset==offset.Displacement).Take(2).ToArray() is [var field])
+        {
+            var member="&self->"+PointerFlow.Identifier(field.Name);
+            var key=Def(pc,Reg(receiver.Text));
+            expr[key]=member;
+            Lines[pc]=$"{receiver.Text} = {member};";
+            copies[key]=pc;
+        }
+        if(v is {Op:"MOV",Args:[var outputMem,var inputReg]} && outputMem.Kind=="mem" && inputReg.Kind=="reg" &&
+           !outputMem.Indexed && outputMem.Displacement==0 && args.GetValueOrDefault(Id(pc,outputMem.BaseReg)) is {Pointer:true} destArg &&
+           destArg.Size*8==outputMem.Bits && Reg(inputReg.Text)!=Reg(outputMem.BaseReg))
+            substituted.Add((pc,Id(pc,outputMem.BaseReg)));
         if (v is { Op: "LEA", Args: [{ Kind: "reg", Bits: 64 } destReg, { BaseReg: "rsp", Indexed: false } addr] } &&
             uses.GetValueOrDefault(Def(pc, Reg(destReg.Text))) == 1 && Reg(destReg.Text) != "RSP")
         {

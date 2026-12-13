@@ -16,9 +16,48 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     Dictionary<ulong, CallFact> observations = [];
     Dictionary<ulong, ModuleTransfer> imports = [];
     Readable? readable;
+    readonly Dictionary<ulong,Slice> expansions=[];
+    Prototype? ChildPrototype(ulong va)
+    {
+        if(readable?.Signature is not {} parent)return null;
+        var edges=blocks.Values.SelectMany(b=>b.Body).Where(i=>i.IsCall && i.Target==va).ToArray();
+        if(edges.Length!=1 || !readable.Bindings.TryGetValue(edges[0].Address,out var actual))return null;
+        List<NativeArg> args=[];
+        for(int k=0;k<actual.Length;k++)
+        {
+            var x=actual[k];
+            if(parent.Args.FirstOrDefault(a=>a.Name==x) is {} p)args.Add(p);
+            else if(x.StartsWith('&') && readable.LocalType(x[1..]) is string type)
+                args.Add(new("arg"+k,type+"*",type=="FString"?16:1,true));
+            else break;
+        }
+        if(args.Count==0)return null;
+        return new($"sub_{va:x}","unknown",0,args.ToArray(),parent.Wrapper,parent.OwnerPath,readable.Discarded(edges[0].Address));
+    }
+    void Expand(Image image)
+    {
+        if(readable==null || graph.Count>48 || graph.Exits.Count!=0)return;
+        foreach(var b in graph.Blocks)
+        {
+            if(!b.Body[^1].Conditional)continue;
+            foreach(var call in b.Body.Where(i=>i.IsCall && i.Target!=null))
+            {
+                ulong dest=call.Target!.Value;
+                if(dest==graph.Entry || !readable.Anonymous(dest) || ChildPrototype(dest) is not {} proto ||
+                    !readable.Lines.GetValueOrDefault(call.Address,"").StartsWith($"sub_{dest:x}("))continue;
+                Slice child;
+                try{child=Render(image,new JsonObject{["va"]=Hex(dest),["limit"]=160,["readable"]=true},ue,ct,null,proto);}
+                catch(VmStop){continue;}
+                if(!child.Data.GetProperty("complete").GetBoolean() || child.Data.GetProperty("instructions").GetInt32()<8 ||
+                    child.Data.GetProperty("code").GetString()!.Length>6000)continue;
+                expansions[call.Address]=child;
+                return;
+            }
+        }
+    }
     int loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback;
 
-    public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct, State? trace = null)
+    public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct, State? trace = null,Prototype? inherited=null)
     {
         var start = p.A("va", image.Entry);
         var extent = image.FunctionRange(start);
@@ -33,9 +72,20 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             observations = Summaries.Observations(trace),
             imports = GuestSpace.Observations(trace)
         };
-        if (p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
+        if (p["caller"]!=null || p.B("inline_delegate") || p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
         {
-            var signature = p["wrapper"] == null ? null : (ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
+            var signature=inherited;
+            if(p["caller"]!=null)
+            {
+                var caller=p.A("caller");
+                if(ue==null || p["wrapper"]==null)throw new VmStop("caller requires jmap and wrapper");
+                var parentGraph=ControlFlow.Discover(image,new JsonObject{["va"]=Hex(caller),["limit"]=256},ct,ceiling:image.FunctionRange(caller)?.End);
+                var parent=new Decompiler(parentGraph,ue,ct);
+                var owner=ue.Suggest(image,p.A("wrapper"),caller,p["ue_method"]?.GetValue<string>(),ct);
+                parent.readable=new(image,parentGraph,owner,null,false,[],ue,false,0,new(),ct);
+                signature=parent.ChildPrototype(start)??throw new VmStop("No unique typed call edge");
+            }
+            else if(p["wrapper"]!=null)signature=(ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
             view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),p["inline_cost"]==null?0:p.N("inline_cost",10,64),only?ObjectFacts.Infer(image,ue,trace,ct):new(),ct);
         }
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
@@ -45,6 +95,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             if(view.semantic is {} hint)
                 foreach(var (site,role) in hint.Roles) view.notes![Address(site)]=role;
         }
+        if(p.B("inline_delegate") && trace==null)view.Expand(image);
         return view.Emit(extent, p.B("calls") ? image : null);
     }
 
@@ -54,6 +105,17 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     void Line(ulong pc,int depth,string text)=>tree.Add(pc,text);
     void Print(ulong pc, int depth, string text)
     {
+        if(expansions.TryGetValue(pc,out var expansion) && text.StartsWith("sub_"))
+        {
+            var child=expansion.Data;
+            var split=child.GetProperty("code").GetString()!.Split('\n');
+            var addresses=child.GetProperty("lineVa");
+            string indent=new(' ',depth*2);
+            lines.Add(indent+"inline_frame "+split[0].TrimEnd('{',' ')+" with "+text[text.IndexOf('(')..^1]+" {");lineVa.Add(Hex(pc));
+            for(int k=1;k<split.Length-1;k++){lines.Add(indent+split[k]);lineVa.Add(addresses[k].GetString()!);}
+            lines.Add(indent+"}");lineVa.Add(Hex(pc));
+            return;
+        }
         if (depth > 0 && notes?.GetValueOrDefault(pc) is string note)
             text += " /* " + note.Replace("*/", "* /").ReplaceLineEndings(" ") + " */";
         if(depth>0 && readable?.Folds.Remove(pc,out var fold)==true) text+=" /* VM fold: "+fold.Trim()+" */";
@@ -462,7 +524,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             endExclusive = Hex(graph.End), instructions = graph.Count, blocks = blocks.Count,
             symbols = ue?.Names(graph.Entry).Take(4),
             calls = callImage == null ? null : Calls(callImage, extent?.Start),
-            trace = graph.Evidence, optimization = readable?.Report,
+            expanded=expansions.Keys.Select(Hex),trace = graph.Evidence, optimization = readable?.Report,
             semantic,
             code = string.Join('\n', lines), lineVa,
             features = new { loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },

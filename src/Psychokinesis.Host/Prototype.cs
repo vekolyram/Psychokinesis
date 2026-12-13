@@ -3,7 +3,7 @@ using static Wire;
 using static PointerFlow;
 
 record NativeArg(string Name, string Type, int Size, bool Pointer, Dictionary<long, string>? Enum = null);
-record Prototype(string Name, string Result, int ReturnBytes, NativeArg[] Args, string Wrapper)
+record Prototype(string Name, string Result, int ReturnBytes, NativeArg[] Args, string Wrapper,string? OwnerPath=null,bool Discarded=false)
 {
     public string Header => $"{Result} {Name}({string.Join(", ", Args.Select(a => a.Type + " " + a.Name))})";
 }
@@ -53,6 +53,6 @@ sealed partial class Jmap
                 }
                 args.Add(new(Identifier(Str(a, "name")), type + (indirect ? "*" : ""), size, indirect, names));
             }
-        return new(owner + "::" + Identifier(m.Name), result, bytes, args.ToArray(), Hex(wrapper));
+        return new(owner + "::" + Identifier(m.Name), result, bytes, args.ToArray(), Hex(wrapper),m.Owner);
     }
 }

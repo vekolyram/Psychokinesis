@@ -197,6 +197,21 @@ try{
  const retained=await slice('decompile_function',{va:wrapperVa,inline_small:true});
  assert.ok(retained.code.includes('::GetCurrentActionID('));
  assert.ok(!retained.optimization.summaries.some(s=>s.target===getter.target));
+ const slots=(await ue('ue_vslot',{type:'/Script/kards.KardsAssetManager',index:97})).slots;
+ assert.equal(slots[1].owner,'/Script/Engine.AssetManager');
+ assert.equal(slots[0].target,slots[1].target);
+ assert.equal(BigInt(slots[0].cell)-BigInt(slots[0].table),97n*8n);
+ const moveWrapper=await method('/Script/kards.BaseCardObject:CanMoveAndAttackInTheSameTurn');
+ const moveVa=(await slice('decompile_function',{va:moveWrapper,calls:true})).calls.direct.at(-1).target;
+ const expanded=await slice('decompile_function',{va:moveVa,wrapper:moveWrapper,inline_delegate:true,calls:true});
+ assert.equal(expanded.expanded.length,1);
+ assert.equal(expanded.code.split('\n').length,expanded.lineVa.length);
+ assert.ok(expanded.code.includes('inline_frame'));
+ const helper=await slice('decompile_function',{va:expanded.calls.direct.at(-1).target,caller:moveVa,wrapper:moveWrapper});
+ assert.ok(helper.complete && helper.code.includes('self->customName1'));
+ assert.ok(helper.code.includes('destroy_elements(') && helper.optimization.coalesced.length>0);
+ assert.ok(helper.code.includes('release_if_nonnull('));
+ console.log('PASS instance slots, scoped delegate, caller types, phi and cleanup');
  const ssa=(va,extra={})=>slice('ssa',{va,limit:512,...extra});
  const checkSSA=data=>{
    assert.ok(data.complete);

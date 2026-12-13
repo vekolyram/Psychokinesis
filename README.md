@@ -224,3 +224,7 @@ bench 对比 24 个小归档的恢复与查询，另外测量局部分析和空�
 index 选择 RCX、RDX、R8、R9 中的一个标量（从 0 开始）。从已执行指令的比较、测试、减法立即数生成边界候选，逐个分叉重放。每次最多 16 次尝试，max_steps 针对单次，timeout_ms 限制整批。只对正常返回且未截断的不同执行结果保存快照。将返回的 traces 交给 vm_paths 或带 observed_only:true 的 decompile_function。使用后逐个 unload。remaining 为零只代表候选队列耗尽。该策略不求解多参数约束，不自动分配指针目标。
 
 在真实 UE 包装入口启动的观测帧中，向 decompile_function 同时提供 jmap、trace 和 observed_only:true，可依据已验证的容器传递关系恢复缓冲区与全局对象并重写复制调用。伪代码中的 inferred 是布局和调用行为推断。optimization.ancestry 为实际执行过的虚表调用记录至多四层已返回调用者，每站点最多八个样本。静态候选不会自动获得未经证实的方法名。
+
+### 实例虚表与调用上下文
+
+用 ue_vslot 按类查询实例槽。decompile_function 支持 caller 配合 wrapper 从调用点推断参数，也可在短调用方显式开启 inline_delegate 展开匿名委托。见[实测与判定边界](VTABLE.md)。

@@ -14,6 +14,7 @@ sealed partial class Jmap : IReversePlugin
     readonly record struct Item(long Pos, int Length);
     readonly Dictionary<string, Item> entries = new(StringComparer.Ordinal);
     readonly Dictionary<ulong, List<string>> functions = [];
+    readonly Dictionary<ulong,Item> tables=[];
     readonly FileStream source;
     readonly Image? image;
     ulong? original;
@@ -88,6 +89,19 @@ sealed partial class Jmap : IReversePlugin
                             properties += props.GetArrayLength();
                     }
                 }
+                else if(key=="vtables" && r.TokenType==JsonTokenType.StartObject)
+                {
+                    while(r.Read() && r.TokenType==JsonTokenType.PropertyName)
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        var address=r.GetString()!;
+                        r.Read();
+                        long pos=r.TokenStartIndex;
+                        r.Skip();
+                        if(address.StartsWith("0x") && ulong.TryParse(address.AsSpan(2),System.Globalization.NumberStyles.HexNumber,null,out var va))
+                            tables[va]=new(pos,checked((int)(r.BytesConsumed-pos)));
+                    }
+                }
                 else r.Skip();
             }
             if (entries.Count == 0 || r.TokenType != JsonTokenType.EndObject || r.Read()) throw new JsonException("Invalid jmap");
@@ -129,6 +143,10 @@ sealed partial class Jmap : IReversePlugin
     JsonDocument Read(string path)
     {
         if (!entries.TryGetValue(path, out var item)) throw new KeyNotFoundException("Unknown jmap path " + path);
+        return ReadItem(item);
+    }
+    JsonDocument ReadItem(Item item)
+    {
         byte[] data = new byte[item.Length];
         for (int i = 0; i < data.Length;)
         {
