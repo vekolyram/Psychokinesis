@@ -128,6 +128,21 @@ A、B 应分别显示 10 → 13、10 → 7。暂停时 memory_read 仍返回 10�
 - 已知位、定宽常量和区间上下界能证明的条件才会自动选择。SymbolicBranch 时可冻结现场，派生两支并分别给 run 传 choice=true/false。它记录假设与重复条件，不使用 SMT。事件按分支和写入比较，未记录的静默指令不计入公共前缀。
 - registers、events 分页查看现场。watch_clear 清空观察点。默认每批 10,000 条 IR、100 ms、符号深度 4。首次 JIT 也消耗时间，超时后可继续。每现场保留前 4096 个事件，之后标记 truncated。
 
+### 外部函数摘要和执行拦截
+
+`function_summary` 接受映像、执行帧或快照的 `handle` 与 `va`。可以查询 RIP 相对 IAT 调用、跳板以及直接调用该跳板的站点。返回 DLL、导入名、IAT 槽、模型来源和读写约定。当前只解析 PE32+ 普通按名导入，要求原始查找项与地址项一致。延迟加载、序号导入、已绑定的导入表和寄存器间接调用不在此范围内。不会把 DLL 加载进宿主。
+
+内置 CRT 模型支持 `memmove`、`memcpy`、`memset`。RCX 为目标，RDX 为源或填充值，R8 为字节数，RAX 返回目标。单次上限 64 KiB，重叠的 memcpy 会暂停。每个 VM 步骤最多写 8 字节，可能在部分写入后暂停。帧和快照保存摘要游标，写断点可用 resume 提交或跳过。要修改传入内存，请从调用前的快照分叉。已识别但没有模型的导入以 `UnmodeledImport/DLL!symbol` 暂停。
+
+`ISummaryProvider` 提供内置解析接口。MCP 插件可在 `frame_create` 传入 `summaries`，将最多 64 个函数入口 VA 绑定到上述模型或 `return_rcx`。显式绑定优先，适用于已有返回地址的函数入口，仅影响此帧及其后代。使用前需确认实际调用约定与副作用。绑定会替代整个函数体，return_rcx 仅返回 RCX。轨迹会区分 binding 和 crt，并标记跳过的写入。
+
+### SSA 与 VM 交换类型
+
+1. 用 `ssa` 配合 `jmap` 和 `semantic:true`，或显式传入 `arg_types`。输出包含 `inputTypes`、`inputSizes` 和定义类型，支持 64 位寄存器 MOV 与输入类型一致的 φ 节点。
+2. 在 `frame_create` 中通过 `ssa` 传入同一映像、同一入口的 SSA 切片句柄。VM 复制静态类型信息，调用方仍需提供参数与内存。切片随后可以卸载。
+3. 用 `run` 执行，查看 `events` 中的 summary 事件。目标完整落在唯一已知对象范围内时，事件记录所属类型和相对偏移。该信息只作注释，不能证明实际对象有效。
+4. 在包含相应调用点的函数上运行 `ssa` 或 `decompile_function`，把帧或快照句柄传给 `trace`。一致且没有跳写的摘要可标注调用和 RAX 定义。动态推断只在对应视图中使用。
+
 ## UE 反射
 
 先 image_open，再以映像句柄和 jmap 文件路径调用 ue_import。导入时只读映射 JSON，逐对象记录文件区间，导入后释放映射，持有只读文件直到 unload。使用 jmap 句柄调用 ue_search、ue_type、ue_fields、ue_functions。ue_fields 传 offset 可以反查基类、数组或相同字节上的多个字段。按名称观察可传以下参数。

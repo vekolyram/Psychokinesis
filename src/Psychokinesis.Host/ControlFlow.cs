@@ -45,6 +45,8 @@ static class ControlFlow
         {
             Choices = choices,
             Evidence = new { scope="observed path only", state.Stop, removedBlocks=g.Blocks.Count-kept.Count,
+                modeled=state.Events.Any(e=>e.Call!=null), manuallyBound=state.Events.Any(e=>e.Call?.Provider=="binding"),
+                skippedWrites=state.Events.Count(e=>e.Kind=="skipped"),
                 sites=choices.Select(c=>new {va=Wire.Hex(c.Key), successor=Wire.Hex(c.Value)}) }
         };
     }

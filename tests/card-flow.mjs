@@ -224,6 +224,87 @@ try{
    staticCount:full.count,staticPhi:full.phiCount,observedCount:observed.count,observedPhi:observed.phiCount,
    evidence:observed.trace});
  console.log('PASS UE projection, array, SSA, VM specialization',full.count,full.phiCount,'->',observed.count,observed.phiCount);
+ // Carry UE result storage into the actual reflection thunk. The image is
+ // unchanged. Only supply an empty FFrame and caller-owned result storage.
+ const seed=await call('ssa',{handle,va:entry,jmap,semantic:true,limit:512});
+ assert.equal(seed.result.inputTypes.R8,value.type+'*');
+ assert.equal(seed.result.inputSizes.R8,value.size);
+ assert.ok(seed.result.rows.items.some(row=>Object.values(row.types??{}).includes(value.type+'*')));
+ await assert.rejects(call('frame_create',{handle,va:copy,ssa:seed.handle}),/SSA for this entry/);
+ const guest=await call('frame_create',{handle,va:entry,ssa:seed.handle,args:['0','0x300000','0x301000'],
+   regions:[{address:'0x300000',size:8192}],
+   inputs:[{address:'0x300020',size:8,value:'0'},...Array.from({length:10},(_,i)=>({
+     address:'0x'+(0x301000+i*8).toString(16),size:8,value:'0'}))]});
+ await call('unload',{handle:seed.handle});
+ assert.equal(guest.inputTypes.R8,value.type+'*');
+ const execute=(h,max_steps=8000)=>call('run',{handle:h,max_steps,timeout_ms:2500});
+ const wrapperRun=await execute(guest.handle);
+ assert.equal(wrapperRun.stop,'Returned');
+ const events=[];
+ let cursor=0;
+ do{
+   const page=await call('events',{handle:guest.handle,cursor,limit:512});
+   events.push(...page.items);
+   cursor=page.next;
+ }while(cursor!=null);
+ const transfer=events.find(x=>x.call?.model==='memmove'&&x.call.owner===value.type+'*');
+ assert.ok(transfer);
+ assert.equal(transfer.call.provider,'crt');
+ assert.equal(transfer.call.offset,16);
+ assert.equal(transfer.call.bytes,16);
+ const resolved=await call('function_summary',{handle,va:transfer.call.site});
+ assert.equal(resolved.model,'memmove');
+ assert.equal(resolved.entry,transfer.va);
+ const via=semantic.evidence.find(x=>x.kind==='resultTransfer').via;
+ const feedback=await ssa(via,{trace:guest.handle});
+ const modeled=feedback.rows.items.find(x=>x.va===transfer.call.site);
+ assert.deepEqual(modeled.call,transfer.call);
+ assert.equal(modeled.types['RAX.'+transfer.call.site.slice(2)],'void*');
+ const rendered=await slice('decompile_function',{va:via,trace:guest.handle});
+ assert.ok(rendered.code.includes('memmove(rcx, rdx, r8)'));
+ assert.ok(rendered.code.includes(value.type+'* + 0x10'));
+ assert.equal((await ssa(via)).rows.items.find(x=>x.va===transfer.call.site).call,null);
+ save('wrapper-vm.json',{entry,stop:wrapperRun.stop,steps:wrapperRun.steps,instructions:wrapperRun.instructions,
+   inputTypes:guest.inputTypes,resolved,transfer});
+ save('Move.vm.ssa.json',feedback);
+ save('Move.vm.txt',rendered.code);
+ await call('unload',{handle:guest.handle});
+ // Exercise the PE's own import thunk against its mapped empty container.
+ // Offset by one byte to force a backwards overlapping move, then split
+ // during a pending write. Use bytes from .data as the reference result.
+ const dst='0x'+(BigInt(source)+1n).toString(16);
+ const modelFrame=(va,args,summaries)=>call('frame_create',{handle,va,args,summaries});
+ const move=await modelFrame(transfer.va,[dst,source,'64']);
+ await call('watch_write',{handle:move.handle,address:dst,size:64});
+ const hit=await execute(move.handle);
+ assert.equal(hit.stop,'WatchpointHit');
+ assert.equal(hit.activeSummary,'memmove');
+ const frozen=(await call('snapshot_create',{handle:move.handle})).handle;
+ const cloned=await call('snapshot_fork',{handle:frozen});
+ await assert.rejects(call('resume',{handle:cloned.handle,event:hit.eventId}),/StaleEvent/);
+ const read=async(h,addr)=>(await call('memory_read',{handle:h,address:addr,size:8})).value;
+ const before=await read(frozen,'0x'+(BigInt(dst)+48n).toString(16));
+ await call('resume',{handle:cloned.handle,event:cloned.eventId});
+ await call('watch_clear',{handle:cloned.handle});
+ assert.equal((await execute(cloned.handle,1)).stop,'BudgetExhausted');
+ assert.equal((await execute(cloned.handle)).stop,'Returned');
+ for(let i=0;i<64;i+=8){
+   const at='0x'+(BigInt(dst)+BigInt(i)).toString(16);
+   assert.equal(BigInt(await read(cloned.handle,at)),Buffer.from(initial.hex,'hex').readBigUInt64LE(i));
+ }
+ assert.equal(await read(frozen,'0x'+(BigInt(dst)+48n).toString(16)),before);
+ await call('resume',{handle:move.handle,event:hit.eventId,skip:true});
+ await call('watch_clear',{handle:move.handle});
+ assert.equal((await execute(move.handle)).last.call.edited,true);
+ for(const h of [move.handle,cloned.handle,frozen])await call('unload',{handle:h});
+ const bound=await modelFrame(transfer.va,[source,source,'80'],[{va:transfer.va,model:'return_rcx'}]);
+ assert.equal((await call('function_summary',{handle:bound.handle,va:transfer.va})).provider,'binding');
+ assert.equal((await execute(bound.handle)).last.call.model,'return_rcx');
+ assert.equal((await call('function_summary',{handle,va:transfer.va})).provider,'crt');
+ await call('unload',{handle:bound.handle});
+ await assert.rejects(modelFrame(transfer.va,[],[{va:transfer.va,model:'unknown'}]),/InvalidSummaryBinding/);
+ console.log('PASS CRT import, full UE wrapper, SSA round trip, overlapping transfer, snapshot resume and binding',
+   wrapperRun.instructions,transfer.call.site);
  if(out){
    const g=await call('ghidra_open',{handle});
    for(const [name,va] of Object.entries({GetAllStaticCards_wrapper:entry,GetAllStaticCards_native:native,

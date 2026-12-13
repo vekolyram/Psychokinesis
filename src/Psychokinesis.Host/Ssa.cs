@@ -101,6 +101,64 @@ static class Ssa
         var live = phis.Where(x => !alias.ContainsKey(x.Id)).ToLookup(x => x.Block);
         var semantic = p.B("semantic") ? PointerFlow.Project(image, ue, p, original, ct) : null;
         var notes = p["arg_types"] != null || p.B("semantic") ? PointerFlow.Notes(image, ue, p, g, ct) : null;
+        var inputTypes = new Dictionary<string, string>();
+        var inputSizes = new Dictionary<string, int>();
+        string[] registers = ["RCX", "RDX", "R8", "R9"];
+        if (p["arg_types"] is JsonArray supplied)
+        {
+            for (int i = 0; i < supplied.Count; i++)
+                if (supplied[i]?.GetValue<string>() is { Length: > 0 } path)
+                {
+                    inputTypes[registers[i]] = path + "*";
+                    inputSizes[registers[i]] = ue!.RecordSize(path);
+                }
+        }
+        if (semantic != null && ue?.FunctionAt(entry) is ReflectedMethod method)
+        {
+            if (!method.IsStatic && p["arg_types"] == null)
+            {
+                inputTypes["RCX"] = method.Owner + "*";
+                inputSizes["RCX"] = ue.RecordSize(method.Owner);
+            }
+            if (method.Result is Field field && !inputTypes.ContainsKey("R8"))
+            {
+                inputTypes["R8"] = field.Type + "*";
+                inputSizes["R8"] = field.Size;
+            }
+        }
+        // Dynamic types stay in this view. Only static inputTypes/inputSizes
+        // are eligible for seeding a new frame.
+        var calls = Summaries.Observations(trace);
+        var types = inputTypes.ToDictionary(x => x.Key + ".in", x => x.Value);
+        if (trace?.Entry == entry)
+            foreach (var (reg, type) in trace.InputTypes) types.TryAdd(reg + ".in", type);
+        var copies = new List<(string Dest, string[] From)>();
+        foreach (var phi in phis.Where(x => !alias.ContainsKey(x.Id)))
+            copies.Add((phi.Id, phi.Incoming.Values.Select(Resolve).Where(x => x != phi.Id).Distinct().ToArray()));
+        foreach (var i in g.Blocks.SelectMany(b => b.Body))
+        {
+            var e = effects[i.Address];
+            if (e.Opaque) continue;
+            if (i.IsCall && calls.TryGetValue(i.Address, out var observed) && e.Writes.Contains("RAX"))
+                types[Def(i.Address, "RAX")] = observed.ReturnType;
+            if (i.Native() is not { Plain: true, Op: "MOV", Width: 64, Args: [{ Kind: "reg" } dst, { Kind: "reg" } src] }) continue;
+            int index = Array.IndexOf(e.Reads, src.Text.ToUpperInvariant());
+            string target = dst.Text.ToUpperInvariant();
+            if (index >= 0 && e.Writes.Contains(target))
+                copies.Add((Def(i.Address, target), [Resolve(usesAt[i.Address][index])]));
+        }
+        do
+        {
+            ct.ThrowIfCancellationRequested();
+            changed = false;
+            foreach (var (dest, from) in copies)
+                if (!types.ContainsKey(dest) && from.Length > 0 && types.TryGetValue(from[0], out var type) &&
+                    from.All(v => types.GetValueOrDefault(v) == type))
+                {
+                    types.Add(dest, type);
+                    changed = true;
+                }
+        } while (changed);
         IEnumerable<object> Rows()
         {
             foreach (var b in g.Blocks)
@@ -111,6 +169,7 @@ static class Ssa
                         block = Hex(b.Start),
                         op = "phi",
                         def = phi.Id,
+                        type = types.GetValueOrDefault(phi.Id),
                         incoming = phi.Incoming.ToDictionary(x => x.Key, x => Resolve(x.Value))
                     };
                 foreach (var i in b.Body)
@@ -123,6 +182,9 @@ static class Ssa
                         op = i.Text,
                         uses = usesAt[i.Address].Select(Resolve),
                         defs = e.Writes.Select(w => Def(i.Address, w)),
+                        types = e.Writes.Select(w => Def(i.Address, w)).Where(types.ContainsKey)
+                            .ToDictionary(id => id, id => types[id]),
+                        call = i.IsCall ? calls.GetValueOrDefault(i.Address) : null,
                         e.Opaque,
                         note = semantic?.Roles.GetValueOrDefault(Hex(i.Address)) ?? notes?.GetValueOrDefault(i.Address),
                         successors = i == b.Body[^1] ? b.Next.Select(Hex) : null
@@ -133,6 +195,8 @@ static class Ssa
         return new("ssa", Element(new
         {
             entry = Hex(entry),
+            inputTypes,
+            inputSizes,
             semantic,
             g.Count,
             phiCount = phis.Count - alias.Count,

@@ -45,12 +45,19 @@ sealed class Page
     [System.Text.Json.Serialization.JsonIgnore] public bool Shared;
 }
 record Watch(ulong Address, int Size, ulong Mask, string Field);
-record Trace(string Kind, ulong Va, int Ir, string Detail, ulong Address, Word? Old, Word? Value, bool? Taken, string Field);
+record Trace(string Kind, ulong Va, int Ir, string Detail, ulong Address, Word? Old, Word? Value, bool? Taken, string Field, CallFact? Call = null);
 record Pending(string Id, long Version, Trace Event);
 sealed class State
 {
     public const ulong Stack = 0x7fff00000000, Sentinel = 0xfffffffffffffff0;
     public ulong Pc { get; set; }
+    public ulong Entry { get; set; }
+    public ulong? Caller { get; set; }
+    public Dictionary<ulong, string> Bindings { get; set; } = [];
+    public Dictionary<string, string> InputTypes { get; set; } = [];
+    public Dictionary<string, int> InputSizes { get; set; } = [];
+    public List<TypedRange> Objects { get; set; } = [];
+    public Transfer? Transfer { get; set; }
     public int Ir { get; set; }
     public long Steps { get; set; }
     public long Completed { get; set; }
@@ -76,6 +83,10 @@ sealed class State
         foreach (var page in Pages.Values) page.Shared = true;
         var copy = (State)MemberwiseClone();
         copy.Registers = new(Registers);
+        copy.Bindings = new(Bindings);
+        copy.InputTypes = new(InputTypes);
+        copy.InputSizes = new(InputSizes);
+        copy.Objects = [.. Objects];
         copy.Before = new(Before);
         copy.Conditions = new(Conditions);
         copy.Pages = new(Pages);

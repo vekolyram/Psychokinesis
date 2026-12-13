@@ -76,6 +76,8 @@ sealed class Session(string root) : IDisposable
     {
         handle = id,
         stop = s.Stop,
+        inputTypes = s.InputTypes,
+        activeSummary = s.Transfer?.Model.Name,
         va = Hex(s.Pc),
         ir = s.Ir,
         steps = s.Steps,
@@ -201,6 +203,8 @@ sealed class Session(string root) : IDisposable
                 }
                 return Drop(id);
             case "summary": case "analysis/summary": return Describe(id);
+            case "function_summary":
+                return Summaries.Describe(image, Any(resource.Data), p.A("va"));
             case "image_read":
                 {
                     var address = p.A("va");
@@ -241,6 +245,20 @@ sealed class Session(string root) : IDisposable
             case "frame_create":
                 {
                     var state = new State { Pc = p.A("va", image.Entry) };
+                    state.Entry = state.Pc;
+                    if (p["ssa"] != null)
+                    {
+                        string key = p.S("ssa");
+                        if (Find(key).ImageId != imgId) throw new VmStop("Different image");
+                        var slice = Get<Slice>(key);
+                        if (slice.Kind != "ssa" || slice.Data.GetProperty("entry").GetString() != Hex(state.Entry))
+                            throw new VmStop("Expected SSA for this entry");
+                        foreach (var field in slice.Data.GetProperty("inputTypes").EnumerateObject())
+                            state.InputTypes.Add(field.Name, field.Value.GetString()!);
+                        foreach (var field in slice.Data.GetProperty("inputSizes").EnumerateObject())
+                            state.InputSizes.Add(field.Name, field.Value.GetInt32());
+                    }
+                    Summaries.Bind(image, state, p["summaries"]?.AsArray());
                     if (image.Find(state.Pc)?.Execute != true) throw new VmStop("ExecuteFault");
                     var vm = new Vm(image, state, () => Pages() + state.Pages.Count);
                     if (p["args"]?.AsArray().Count > 128 || p["regions"]?.AsArray().Count > 256 || p["inputs"]?.AsArray().Count > 4096)

@@ -15,6 +15,7 @@ sealed class Image : IDisposable
     public readonly uint Size;
     readonly uint unwindRva;
     readonly int unwindCount;
+    public readonly ImportTable Imports;
     public readonly List<Region> Regions = [];
     readonly FileStream file;
     public readonly ReferenceIndex Xrefs = new();
@@ -45,6 +46,7 @@ sealed class Image : IDisposable
             Base = p.ImageBase;
             Entry = checked(Base + (uint)p.AddressOfEntryPoint);
             Size = checked((uint)p.SizeOfImage);
+            Imports = new(this, p.ImportTableDirectory);
             _ = checked(Base + Size);
             var header = checked((uint)p.SizeOfHeaders);
             Regions.Add(new(0, header, 0, header, false, false, "headers"));

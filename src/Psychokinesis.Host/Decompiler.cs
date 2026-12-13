@@ -13,6 +13,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     readonly List<string> lines = [], lineVa = [];
     Dictionary<ulong,string>? notes;
     PointerFlow.Projection? semantic;
+    Dictionary<ulong, CallFact> observations = [];
     int loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback;
 
     public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct, State? trace = null)
@@ -21,7 +22,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         var extent = image.FunctionRange(start);
         var original = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
         var graph = ControlFlow.Specialize(original, trace);
-        var view = new Decompiler(graph, ue, ct);
+        var view = new Decompiler(graph, ue, ct) { observations = Summaries.Observations(trace) };
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
         if (p.B("semantic"))
         {
@@ -158,6 +159,12 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
 
     string Call(Instruction ins, NativeView view)
     {
+        if (observations.TryGetValue(ins.Address, out var call))
+        {
+            string op = call.Model == "return_rcx" ? "rcx" : $"{call.Model}(rcx, rdx, r8)";
+            string field = call.Owner == null ? "" : $" {call.Owner.Replace("*/", "* /").ReplaceLineEndings(" ")} + 0x{call.Offset:x}";
+            return $"rax = {op}; /* VM {call.Provider}{field} */";
+        }
         if (ins.Target is not ulong va)
         {
             if (view.Plain && view.Args is [{ Kind: "reg" or "mem" } target])

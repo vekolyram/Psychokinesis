@@ -1,7 +1,7 @@
 using System.Diagnostics;
 using Psychokinesis.Engine;
 
-sealed class Vm(Image image, State state, Func<int> pages) : IState
+sealed partial class Vm(Image image, State state, Func<int> pages) : IState
 {
     public readonly Memory Mem = new(image, state, pages);
     bool? choice;
@@ -21,6 +21,7 @@ sealed class Vm(Image image, State state, Func<int> pages) : IState
     }
     public void Rewind()
     {
+        if (state.Transfer != null) throw new VmStop("Active summary: fork a pre-call snapshot to edit memory");
         if (state.Ir == 0 && state.Pending == null) return;
         if (state.InstructionVersion != state.Version || state.Depth != state.DepthStart)
             throw new VmStop("Prior effects in this instruction: fork a pre-instruction snapshot");
@@ -40,7 +41,8 @@ sealed class Vm(Image image, State state, Func<int> pages) : IState
         var old = Mem.Read(addr, value.Bits);
         if (state.Depth > 0) value = new(value.Bits, value.Value, value.Known, value.Source | (int)Origin.Assumption, value.Formula);
         var w = Mem.Match(addr, old, value);
-        var ev = new Trace("write", state.Pc, state.Ir, image.Decode(state.Pc).Line(state.Ir), addr, old, value, null, w?.Field ?? "");
+        var detail = state.Transfer?.Model.Name ?? image.Decode(state.Pc).Line(state.Ir);
+        var ev = new Trace("write", state.Pc, state.Ir, detail, addr, old, value, null, w?.Field ?? "");
         if (w != null)
         {
             state.Pending = new(Guid.NewGuid().ToString("N"), state.Version, ev);
@@ -82,7 +84,14 @@ sealed class Vm(Image image, State state, Func<int> pages) : IState
         for (int i = 0; i < args.Length; i++)
         {
             var arg = Memory.Num(args[i], 64, Origin.Input);
-            if (i < 4) Put(names[i], arg);
+            if (i < 4)
+            {
+                Put(names[i], arg);
+                if (args[i] != 0 && state.InputTypes.TryGetValue(names[i], out var type) && type.EndsWith('*'))
+                {
+                    state.Objects.Add(new(args[i],state.InputSizes.GetValueOrDefault(names[i]),type));
+                }
+            }
             else Mem.Write(rsp + 8 + (uint)i * 8, arg, Origin.Input);
         }
     }
@@ -94,7 +103,9 @@ sealed class Vm(Image image, State state, Func<int> pages) : IState
         if (!skip) Mem.Write(ev.Address, ev.Value!, Origin.Store);
         state.Log(skip ? ev with { Kind = "skipped", Detail = "manual skip" } : ev);
         state.Pending = null;
-        state.Ir++;
+        if (state.Transfer is { } transfer)
+            state.Transfer = transfer with { Done = transfer.Done + ev.Value!.Bits / 8, Edited = transfer.Edited || skip };
+        else state.Ir++;
         state.Steps++;
         state.Stop = "Ready";
     }
@@ -114,7 +125,18 @@ sealed class Vm(Image image, State state, Func<int> pages) : IState
                 if (ct.IsCancellationRequested) { state.Stop = "Cancelled"; return; }
                 if (state.Pc == State.Sentinel) { state.Stop = "Returned"; return; }
                 if (Stopwatch.GetTimestamp() >= until) { state.Stop = "Timeout"; return; }
+                if (state.Transfer != null) { StepSummary(); continue; }
                 ins ??= image.Decode(state.Pc);
+                if (state.Ir == 0 && (ins.Indirect || state.Bindings.Count != 0) &&
+                    Summaries.Resolve(image, state, ins) is Model model)
+                {
+                    BeginSummary(ins,model);
+                    ins = null;
+                    StepSummary();
+                    continue;
+                }
+                if (state.Ir == 0 && ins.Indirect && image.Imports.At(ins) is ImportSymbol missing)
+                    throw new VmStop($"UnmodeledImport/{missing.Dll}!{missing.Name}");
                 if (ins.Count == 0) throw new VmStop("LiftUnsupported/" + ins.Error);
                 if (state.Ir == 0)
                 {
@@ -133,6 +155,7 @@ sealed class Vm(Image image, State state, Func<int> pages) : IState
                         state.Events[^1] is { Kind: "branch" } ev && ev.Va == state.Pc && ev.Ir == state.Ir)
                         state.Events[^1] = ev with { Address = pc };
                     state.Completed++;
+                    state.Caller = ins.IsCall ? ins.Address : null;
                     state.Before.Clear();
                     foreach (var k in state.Registers.Keys)
                         if (k.StartsWith('#')) state.Registers.Remove(k);
