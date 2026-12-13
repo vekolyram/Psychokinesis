@@ -160,7 +160,7 @@ static class Ssa
             }
         }
         // Unknown internal IR branches and side effects are full barriers.
-        var stack = conservativeCalls ? new StackMemory(g,effects) : null;
+        var stack = conservativeCalls ? new StackMemory(image,g,effects) : null;
         if(stack!=null) foreach(var e in effects.Values) universe.UnionWith(e.Writes);
         var all = universe.Order().ToArray();
         var callerSaved = all.Where(x => x.StartsWith("XMM") || x.StartsWith("YMM") || x.StartsWith("ZMM")).ToArray();

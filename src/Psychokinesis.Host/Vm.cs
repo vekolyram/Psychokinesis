@@ -29,6 +29,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
             if (old == null) state.Registers.Remove(key); else state.Registers[key] = old;
         foreach (var key in state.Registers.Keys)
             if (key.StartsWith('#')) state.Registers.Remove(key);
+        state.Profile?.Rollback();
         state.Events.RemoveRange(state.EventStart, state.Events.Count - state.EventStart);
         state.Ir = 0;
         state.Pending = null;
@@ -37,6 +38,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
     public Word Load(ulong address, int bits)
     {
         var value = Mem.Read(address, bits);
+        state.Profile?.Touch(address,value,false);
         if (state.Profile != null) state.Profile.Load = new(address, bits, value.Concrete ? value.Value : null);
         return value;
     }
@@ -54,6 +56,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
             throw new VmStop("WatchpointHit");
         }
         Mem.Write(addr, value, Origin.Store);
+        state.Profile?.Touch(addr,value,true);
         state.Log(ev);
     }
     public bool Choose(Word cond, string expr)
@@ -81,6 +84,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
     }
     public void Init(ulong[] args)
     {
+        if(state.Profile!=null)state.Profile.Inputs=args;
         Mem.Map(State.Stack, 0x10000);
         const ulong rsp = State.Stack + 0xf008;
         Put("RSP", Memory.Num(rsp, 64, Origin.Stack));
@@ -106,6 +110,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
         if (pending == null || pending.Id != id || pending.Version != state.Version) throw new VmStop("StaleEvent");
         var ev = pending.Event;
         if (!skip) Mem.Write(ev.Address, ev.Value!, Origin.Store);
+        if(!skip)state.Profile?.Touch(ev.Address,ev.Value!,true);
         state.Log(skip ? ev with { Kind = "skipped", Detail = "manual skip" } : ev);
         state.Pending = null;
         if (state.Transfer is { } transfer)

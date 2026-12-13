@@ -36,7 +36,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         if (p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
         {
             var signature = p["wrapper"] == null ? null : (ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
-            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),ct);
+            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),p.N("inline_cost",10,64),ct);
         }
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
         if (p.B("semantic"))
@@ -50,10 +50,13 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
 
     static string Label(ulong va) => $"L_{va:x}";
     string Go(ulong va) => blocks.ContainsKey(va) ? $"goto {Label(va)};" : $"exit_to({Hex(va)});";
-    void Line(ulong pc, int depth, string text)
+    readonly StatementTree tree=new();
+    void Line(ulong pc,int depth,string text)=>tree.Add(pc,text);
+    void Print(ulong pc, int depth, string text)
     {
         if (depth > 0 && notes?.GetValueOrDefault(pc) is string note)
             text += " /* " + note.Replace("*/", "* /").ReplaceLineEndings(" ") + " */";
+        if(depth>0 && readable?.Folds.Remove(pc,out var fold)==true) text+=" /* VM fold: "+fold.Trim()+" */";
         lines.Add(new string(' ', depth * 2) + text);
         lineVa.Add(Hex(pc));
     }
@@ -258,7 +261,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         if (loop)
         {
             loops++;
-            Line(b.Start, depth++, "do {");
+            tree.BeginLoop(b.Start); depth++;
         }
         for (int ix = 0; ix < end; ix++)
         {
@@ -273,7 +276,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             if (readable != null && readable.Lines.TryGetValue(ins.Address,out var rewritten) &&
                 !observations.ContainsKey(ins.Address) && !imports.ContainsKey(ins.Address))
             {
-                if (rewritten.Length != 0) Line(ins.Address,depth,rewritten);
+                if (rewritten.Length != 0) readable.Lower(tree,ins.Address,rewritten);
                 continue;
             }
             if (ix + 1 < end && ix + 1 != producer && view.Op is ("CMP" or "TEST"))
@@ -300,6 +303,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         {
             if (readable != null && observed > b.Start && incoming.GetValueOrDefault(observed) == 1 && blocks.TryGetValue(observed,out var successor))
             {
+                Line(pc,depth,$"/* VM fold: {readable.Predicates.GetValueOrDefault(pc)}{Hex(pc)} -> {Hex(observed)} */");
                 nested.Add(observed);
                 Body(successor,depth);
             }
@@ -308,7 +312,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         else if (arm) return;
         else if (loop)
         {
-            Line(pc, --depth, $"}} while ({cond});");
+            tree.EndLoop(pc,cond!); depth--;
             Line(pc, depth, Go(pc + last.Length));
         }
         else if (readable != null && cond != null && b.Next.Count == 2 && b.Next.All(x => x > b.Start && incoming[x] == 1 && blocks.ContainsKey(x)) &&
@@ -317,9 +321,9 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             var inverse = cond.Contains(" != ") ? cond.Replace(" != "," == ") : cond.Replace(" == "," != ");
             nested.Add(b.Next[1]);
             nested.Add(b.Next[0]);
-            Line(pc, depth, $"if ({inverse}) {{");
+            tree.BeginIf(pc,inverse);
             Body(blocks[b.Next[1]],depth+1);
-            Line(pc,depth,"}");
+            tree.End();
             Body(blocks[b.Next[0]],depth);
         }
         else if (readable != null && cond!=null && b.Next.Count==2 && TryRegion(b,cond,depth)) return;
@@ -328,15 +332,15 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             nested.Add(yes.Start);
             nested.Add(no.Start);
             diamonds++;
-            Line(pc, depth, $"if ({cond}) {{");
+            tree.BeginIf(pc,cond);
             Body(yes, depth + 1, true);
-            Line(pc, depth, "} else {");
+            tree.Else();
             Body(no, depth + 1, true);
-            Line(pc, depth, "}");
+            tree.End();
             if (yes.Next.Count == 1) Line(pc, depth, Go(yes.Next[0]));
         }
         else if (cond != null)
-            Line(pc, depth, $"if ({cond}) {Go(last.Target!.Value)} else {Go(pc + last.Length)}");
+            tree.Split(pc,cond,Go(last.Target!.Value),Go(pc + last.Length));
         else if (readable != null && branch && last.Indirect && b.Next.Count != 0)
             Line(pc,depth,"observed_jump(" + string.Join(", ",b.Next.Select(Hex)) + ");");
         else if (branch && !last.Target.HasValue)
@@ -367,9 +371,9 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             if(pc!=join || chain.Count==0)continue;
             var site=head.Body[^1].Address;
             var test=arm==0?condition:$"!({condition})";
-            Line(site,depth,$"if ({test}) {{");
+            tree.BeginIf(site,test);
             foreach(var b in chain){nested.Add(b.Start); Body(b,depth+1,true);}
-            Line(site,depth,"}");
+            tree.End();
             readable.Regions.Structured++;
             if(incoming[join]==2 && !nested.Contains(join))
             {
@@ -409,15 +413,20 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         foreach (var b in graph.Blocks)
         {
             if (nested.Contains(b.Start)) continue;
-            if (b.Start==graph.Entry && graph.Evidence != null && readable != null) Line(b.Start,0,"// VM path only");
-            if (b.Start==graph.Entry && semantic!=null) Line(b.Start,0,"// "+semantic.Name);
-            if (b.Start == graph.Entry && readable?.Signature is {} signature) Line(b.Start,0,signature.Header + " {");
+            if (b.Start==graph.Entry && graph.Evidence != null && readable != null)
+            {
+                Print(b.Start,0,"// VM observed paths only");
+                if(readable.InputNote is {} note)Print(b.Start,0,note);
+            }
+            if (b.Start==graph.Entry && semantic!=null) Print(b.Start,0,"// "+semantic.Name);
+            if (b.Start == graph.Entry && readable?.Signature is {} signature) Print(b.Start,0,signature.Header + " {");
             if (readable == null || b.Start != graph.Entry || incoming.ContainsKey(b.Start)) Line(b.Start, 0, Label(b.Start) + ":");
             if(b.Start==graph.Entry && readable!=null)
                 foreach(var local in readable.Locals)Line(b.Start,1,local);
             Body(b, 1);
         }
-        if (readable?.Signature != null && blocks.Count != 0) Line(graph.Entry,0,"}");
+        tree.Emit(Print);
+        if (readable?.Signature != null && blocks.Count != 0) Print(graph.Entry,0,"}");
         var result = Element(new
         {
             entry = Hex(graph.Entry), runtimeEnd = extent.HasValue ? Hex(extent.Value.End) : null,

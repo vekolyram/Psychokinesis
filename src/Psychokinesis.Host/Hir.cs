@@ -4,6 +4,14 @@ using Psychokinesis.Engine;
 abstract record Hir(int Bits)
 {
     public abstract string Emit();
+    public int Cost => this switch
+    {
+        Load l => 3 + l.Base.Cost,
+        Binary b => 1 + b.Left.Cost + b.Right.Cost,
+        Cast c => c.Input.Cost + (c.Bits == c.Input.Bits ? 0 : 1),
+        Select s => 2 + s.Test.Cost + s.Yes.Cost + s.No.Cost,
+        _ => 1
+    };
     public record Atom(string Text, int Width = 64) : Hir(Width)
     {
         public override string Emit() => Text;
@@ -25,6 +33,10 @@ abstract record Hir(int Bits)
     {
         public override string Emit() => $"({Test.Emit()}) ? {Yes.Emit()} : {No.Emit()}";
     }
+    public record Call(string Name, Hir[] Arguments) : Hir(64)
+    {
+        public override string Emit() => Name + "(" + string.Join(", ", Arguments.Select(a => a.Emit())) + ")";
+    }
     public record Summary(string Kind, Hir Value, int Instructions);
     // A single accumulator, no control transfers or writes outside RAX.
     public static Summary? Leaf(Image image, ulong entry, string arg)
@@ -34,7 +46,7 @@ abstract record Hir(int Bits)
         bool load = false;
         ulong pc = entry;
         var end = image.FunctionRange(entry)?.End;
-        for (int k = 0; k < 6; k++)
+        for (int k = 0; k < 48; k++)
         {
             if (pc >= end) return null;
             var i = image.Decode(pc, lift: false);
@@ -43,6 +55,7 @@ abstract record Hir(int Bits)
             if (!v.Plain || pc > end) return null;
             if (i.IsReturn && v.Op is "RET" or "RETNear" or "RETNEAR" && v.Args.Length == 0 && value != null)
                 return new(load ? "getter" : value is Atom ? "constant or alias" : "scalar", value, k + 1);
+            if (v.Op == "NOP") continue;
             if (v.Args is not [{ Text: "rax" or "eax" } d, var src]) return null;
             int bits = d.Text == "rax" ? 64 : 32;
             if (value == null)
@@ -61,6 +74,9 @@ abstract record Hir(int Bits)
             {
                 var op = v.Op switch { "ADD" => "+", "SUB" => "-", "AND" => "&", "OR" => "|", "XOR" => "^", _ => null };
                 if (op == null || src.Kind != "imm" || bits != value.Bits) return null;
+                if (src.Displacement == 0 && op is "+" or "-" or "|" or "^") continue;
+                if (value is Atom { Text: "0" } && op is "+" or "|" or "^" && src.Displacement >= 0)
+                { value = new Atom(src.Text, bits); continue; }
                 value = new Binary(value, op, new Atom(src.Text, bits), bits);
             }
         }

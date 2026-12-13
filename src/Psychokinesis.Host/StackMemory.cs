@@ -6,15 +6,18 @@ sealed class StackMemory
 {
     readonly Dictionary<ulong, string> sites = [];
     readonly Dictionary<string, int> widths = [];
+    readonly List<object> lifetimes = [];
+    readonly HashSet<string> escapes = [];
     public string? At(ulong pc) => sites.GetValueOrDefault(pc);
     public IEnumerable<string> Declarations(Dictionary<ulong, string> lines)
     {
         foreach (var (name, width) in widths)
-            if (sites.Any(s => s.Value == name && lines.GetValueOrDefault(s.Key) != ""))
-                yield return $"u{width} {name};";
+            if (sites.Any(s => s.Value == name && lines.GetValueOrDefault(s.Key) != "") || lines.Values.Any(text => text.Contains("&" + name, StringComparison.Ordinal)))
+                yield return width == 0 ? $"opaque {name};" : $"u{width} {name};";
     }
     public object Report(Ssa.Analysis a, ILookup<ulong, ExecutionProfile.Step>? steps) => new
     {
+        lifetimes = lifetimes.Take(24),
         reads = sites.Where(x => a.Effects[x.Key].Reads.Contains(x.Value)).Take(16).Select(x => new
         {
             site = Wire.Hex(x.Key),
@@ -28,7 +31,7 @@ sealed class StackMemory
         merges = a.Phis.Count(p => widths.ContainsKey(p.Name)),
         locals = widths.Take(32).ToDictionary()
     };
-    public StackMemory(ControlFlow.Graph g, Dictionary<ulong, Ssa.Effect> effects)
+    public StackMemory(Image image, ControlFlow.Graph g, Dictionary<ulong, Ssa.Effect> effects)
     {
         if (g.Blocks.Count == 0) return;
         var blocks = g.Blocks.ToDictionary(b => b.Start);
@@ -64,15 +67,19 @@ sealed class StackMemory
         foreach (var group in refs.GroupBy(r => r.Offset).Take(48))
         {
             var sizes = group.Select(r => r.Bytes).Where(n => n != 0).Distinct().ToArray();
-            if (sizes is not [1 or 2 or 4 or 8]) continue;
-            int size = sizes[0];
+            if (sizes.Length != 0 && sizes is not [1 or 2 or 4 or 8]) continue;
+            int size = sizes.FirstOrDefault();
             long off = group.Key;
             if (refs.Any(r => r.Offset != off && r.Offset < off + size && r.Offset + Math.Max(1, r.Bytes) > off)) continue;
             var name = off < 0 ? $"local_{-off:x}" : $"home_{off:x}";
+            if (size == 0 && group.Any(r => blocks.Values.SelectMany(b => b.Body).First(i => i.Address == r.Pc).Native().Args[0].Text is "rbp" or "rsp")) continue;
+            if (size == 0) name = "temp_" + Math.Abs(off).ToString("x") + (off > 0 ? "_in" : "");
+            if (group.Any(x => x.Op == "LEA")) escapes.Add(name);
             widths[name] = size * 8;
             foreach (var r in group) sites[r.Pc] = name;
         }
         if (widths.Count == 0) return;
+        var pure = new Dictionary<ulong, bool>();
         foreach (var i in g.Blocks.SelectMany(b => b.Body))
         {
             var e = effects[i.Address];
@@ -80,9 +87,58 @@ sealed class StackMemory
             var v = i.Native();
             bool write = e.Writes.Contains("MEM");
             bool barrier = i.IsCall || e.Opaque || write && slot == null;
+            if (i.IsCall && !e.Opaque && i.Target is ulong dest && pure.Count < 32)
+            {
+                if (!pure.TryGetValue(dest, out var ok))
+                {
+                    try { ok = Hir.Leaf(image, dest, "rcx") != null; }
+                    catch (Exception ex) when (ex is VmStop or InvalidOperationException or OverflowException) { ok = false; }
+                    pure.Add(dest, ok);
+                }
+                if (ok) barrier = false;
+            }
             bool read = slot != null && v.Op != "LEA" && (!write || v.Op != "MOV");
             effects[i.Address] = new(read ? [.. e.Reads, slot!] : e.Reads,
                 barrier ? [.. e.Writes, .. widths.Keys] : write && slot != null ? [.. e.Writes, slot] : e.Writes, e.Opaque);
+        }
+        // Liveness across CFG edges. Address-taken slots may escape through a
+        // call, so retain storage to all reachable returns after the address use.
+        foreach (var name in widths.Keys)
+        {
+            var live = new HashSet<ulong>();
+            var untilReturn = new HashSet<ulong>();
+            var direct = new List<ulong>();
+            var first = new HashSet<ulong>();
+            var kill = new HashSet<ulong>();
+            foreach (var b in g.Blocks)
+                foreach (var i in b.Body)
+                {
+                    if (At(i.Address) != name) continue;
+                    direct.Add(i.Address);
+                    if (i.Native().Op == "LEA") untilReturn.Add(b.Start);
+                    if (!kill.Contains(b.Start) && (effects[i.Address].Reads.Contains(name) || i.Native().Op == "LEA")) first.Add(b.Start);
+                    if (effects[i.Address].Writes.Contains(name)) kill.Add(b.Start);
+                }
+            bool changed;
+            do
+            {
+                changed = false;
+                foreach (var b in g.Blocks)
+                {
+                    if (untilReturn.Contains(b.Start)) foreach (var next in b.Next) changed |= untilReturn.Add(next);
+                    if (first.Contains(b.Start) || (!kill.Contains(b.Start) && b.Next.Any(live.Contains))) changed |= live.Add(b.Start);
+                }
+            } while (changed);
+            var ends = g.Blocks.Where(b => untilReturn.Contains(b.Start) && b.Body[^1].IsReturn).Select(b => Wire.Hex(b.Body[^1].Address));
+            lifetimes.Add(new
+            {
+                name,
+                firstAccess = Wire.Hex(direct[0]),
+                lastAccess = Wire.Hex(direct[^1]),
+                addressTaken = escapes.Contains(name),
+                liveInBlocks = live.Count,
+                conservativeEnds = ends.Take(4)
+            });
         }
     }
 }

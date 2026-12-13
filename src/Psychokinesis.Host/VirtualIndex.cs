@@ -47,6 +47,15 @@ sealed partial class Image
         ulong? table = slot >= delta ? slot - delta : null;
         dispatch.Add(new(site, index, owner, table, target));
     }
+    public string? MethodHint(string? owner,long index,ulong? observed=null)
+    {
+        if(owner==null || dispatch.Count>=4096)return null;
+        var targets=dispatch.Where(x=>x.Owner==owner && x.Index==index && x.Table!=null && x.Target!=null)
+            .Select(x=>x.Target!.Value).Distinct().Take(2).ToArray();
+        if(targets.Length!=1 || observed!=null && observed!=targets[0])return null;
+        var names=KnownNames(targets[0]).ToArray();
+        return names.Length==1 && names[0].StartsWith(owner.TrimEnd('*')+"::",StringComparison.Ordinal)?names[0]:null;
+    }
     public object Vtables(JsonObject p)
     {
         if (p.B("clear")) dispatch.Clear();
@@ -62,6 +71,7 @@ sealed partial class Image
                 site = Hex(x.Site),
                 x.Owner,
                 x.Index,
+                methodHint=MethodHint(x.Owner,x.Index,x.Target),
                 offset = Hex((ulong)x.Index * 8),
                 table = x.Table is ulong t ? Hex(t) : null,
                 target = x.Target is ulong d ? Hex(d) : null,

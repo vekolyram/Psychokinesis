@@ -191,8 +191,23 @@ sealed class Session(string root) : IDisposable
         }
         State Mutable() => Get<State>(id);
         State View() => Any(resource.Data) ?? throw new VmStop("Expected snapshot or frame");
+        State[] Paths()
+        {
+            var keys=p["traces"]!.AsArray();
+            if(keys.Count is <1 or >16 || p["trace"]!=null)throw new VmStop("Supply 1..16 traces without trace");
+            return keys.Select(k=>{
+                var item=Find(k!.GetValue<string>());
+                if(item.ImageId!=imgId)throw new VmStop("Different image");
+                return Any(item.Data)??throw new VmStop("Expected frame or snapshot");
+            }).ToArray();
+        }
         State? TraceState()
         {
+            if(p["traces"]!=null)
+            {
+                if(!p.B("observed_only"))throw new VmStop("traces requires observed_only");
+                return PathSummary.Merge(Paths());
+            }
             if (p["trace"] == null) return null;
             var other = Find(p.S("trace"));
             if (other.ImageId != imgId && Any(other.Data)?.Space?.Modules.Contains(image) != true) throw new VmStop("Different image");
@@ -254,6 +269,12 @@ sealed class Session(string root) : IDisposable
                 p["va"] = Hex(image.Address(new(old.Offset)).Value);
                 p["length"] = old.Length;
                 goto case "disassemble";
+            case "vm_paths":
+            {
+                var states=Paths();
+                PathSummary.Merge(states);
+                return PathSummary.Describe(states,p);
+            }
             case "vtable_query": return Get<Image>(id).Vtables(p);
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct, TraceState()));
             case "ssa": return SliceResult(Ssa.Render(image, p, p["jmap"] != null ? Plugin() : null, TraceState(), ct));

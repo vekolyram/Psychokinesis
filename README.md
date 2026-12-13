@@ -70,7 +70,7 @@ xref 每次最多扫描 64 KiB，从调用方给定的指令边界开始。相�
 ### 栈槽、区域与小函数内联
 
 - 可读视图按入口 RSP 归一化固定栈槽。负偏移记作 local，正偏移记作 home。重叠、索引和动态栈访问保守回退。Memory SSA 对至多 48 个槽分别编号，调用和无法区分的写入使旧版本失效。optimization.memory.reads 给出前 16 个读取的来源版本与可选 VM 地址。regions 统计支配树、后支配树及新的单入口汇合区域。
-- decompile_function 传入 jmap 和 inline_small:true 后，在调用点替换至多 6 条指令的匿名叶函数。仅支持单累加器、常量、参数别名、简单字段读取和有限整数运算。optimization.summaries 保留调用地址、目标、摘要表达式与内联状态。只传 readable:true 可查看摘要并保留调用。导出名、反射候选和本映像已经通过 wrapper 标注的原生目标均阻止内联。建议先标注已知包装关系，再分析调用者。
+- decompile_function 传入 jmap 和 inline_small:true 后，在调用点替换符合 HIR 成本预算的匿名叶函数。仅支持单累加器、常量、参数别名、简单字段读取和有限整数运算。optimization.summaries 保留调用地址、目标、摘要表达式与内联状态。只传 readable:true 可查看摘要并保留调用。导出名、反射候选和本映像已经通过 wrapper 标注的原生目标均阻止内联。建议先标注已知包装关系，再分析调用者。
 - vtable_query 接受映像 handle，可用 va（调用点）、base（表地址）、target（实际目标）过滤并分页。可读分析累积静态候选，observed_only 在读取值与实际跳转一致时追加观测记录。每个映像上限 4096 条，clear:true 清空虚表索引，关闭映像释放索引及原生命名。候选和观测均不会改写静态 CFG。
 
 ## 跨函数数据流与 UE 布局
@@ -208,3 +208,9 @@ node tests/bench.mjs
 function-coverage 对 UE 反射入口去重，逐个生成并卸载函数切片，统计未覆盖出口。每个入口先分析 200 条指令，遇到指令预算限制后再用 512 条复测。该测试使用命令行传入的本地 PE 和匹配的 jmap。
 
 bench 对比 24 个小归档的恢复与查询，另外测量局部分析和空循环。结果含本机 stdio 开销，不能外推大型游戏函数的执行速度。测试用 EXE 只作输入，不运行。
+### 多路径 VM 摘要与 HIR
+
+1. 在同一映像、入口和模块配置下用不同输入创建 frame_create（observe:true），分别 run 到 Returned。可以使用帧或快照。每个观测记录最多 8192 次指令提交和 8192 次访存。
+2. 调用 vm_paths，传入映像 handle 和 traces 数组（1–16 个句柄）。按地址、读写方向和位宽汇总，含栈和被调用函数。accesses 支持 cursor / limit。allSamples 只表示所选执行都访问过，constant 要求全部值已知且相同。samples.outputs 是前 8 个非栈写事件，非最终内存镜像。callees 显示前 16 个被调入口，每个至多汇总 64 次调用，aliases 用从零开始的 Win64 寄存器参数下标标识观测到的返回别名。模型模拟和手动输入不是原生运行证明。
+3. decompile_function 可传 traces、observed_only:true 和目标 va。按路径并集解码，保留冲突边，VM fold 标记部分求值和剪枝。只反映样本，不枚举未提供的输入。拒绝人工选边、跳写、截断和未返回的样本。
+4. inline_small:true 按折叠后的表达式成本决定，inline_cost 默认 10（1–64），单目标扫描上限 48 条指令。命名优先。HIR 语句树保留结构化条件、循环、调用、赋值、返回和跳转，未支持的表达式保留原文。memory.lifetimes 给出静态访问范围、活跃块数与取址后保守的退出点，不代表已证明的 C++ 析构位置。opaque 表示对象类型和大小未确定。虚表名称提示要求同一接收者类型、槽位和唯一已命名目标。

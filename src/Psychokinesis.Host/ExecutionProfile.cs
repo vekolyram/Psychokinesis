@@ -3,14 +3,23 @@ using Psychokinesis.Engine;
 // Observations belong to one snapshot lineage. No guest pages or IR objects are retained.
 sealed class ExecutionProfile
 {
+    public record Access(int Step, ulong Address, int Bits, bool Write, ulong? Value);
+    public List<Access> Accesses { get; set; } = [];
+    public ulong[]? Inputs { get; set; }
+    public void Touch(ulong address, Word word, bool write)
+    {
+        if (Full || Accesses.Count >= 8192) { Full = true; return; }
+        Accesses.Add(new(Steps.Count, address, word.Bits, write, word.Concrete ? word.Value : null));
+    }
+    public void Rollback() => Accesses.RemoveAll(x => x.Step >= Steps.Count);
     public record Read(ulong Address, int Bits, ulong? Value);
-    public record Step(ulong Site, ulong Next, Read? Load, ulong?[]? Args, ulong? Result = null, string? Written = null, ulong? Data = null, bool Modeled = false);
+    public record Step(ulong Site, ulong Next, Read? Load, ulong?[]? Args, ulong? Result = null, string? Written = null, ulong? Data = null, bool Modeled = false, int? End = null);
     public List<Step> Steps { get; set; } = [];
     public record Activation(int Index, ulong Resume);
     public List<Activation> Stack { get; set; } = [];
     public Read? Load { get; set; }
     public bool Full { get; set; }
-    public ExecutionProfile Fork() => new() { Steps = [.. Steps], Stack = [.. Stack], Load = Load, Full = Full };
+    public ExecutionProfile Fork() => new() { Inputs = Inputs, Accesses = [.. Accesses], Steps = [.. Steps], Stack = [.. Stack], Load = Load, Full = Full };
     static ulong? Value(State s, string reg) => s.Registers.GetValueOrDefault(reg) is { Concrete: true } w ? w.Value : null;
     static ulong?[] Args(State s) => [Value(s, "RCX"), Value(s, "RDX"), Value(s, "R8"), Value(s, "R9")];
     bool CanAdd() => !(Full |= Steps.Count >= 8192);
@@ -19,7 +28,7 @@ sealed class ExecutionProfile
         if (Stack.Count == 0) return;
         var top = Stack[^1];
         if (top.Resume != pc) { Stack.Clear(); return; }
-        Steps[top.Index] = Steps[top.Index] with { Result = Value(s, "RAX") };
+        Steps[top.Index] = Steps[top.Index] with { Result = Value(s, "RAX"), End = Steps.Count };
         Stack.RemoveAt(Stack.Count - 1);
     }
     public void Commit(State s, Instruction ins, ulong pc)

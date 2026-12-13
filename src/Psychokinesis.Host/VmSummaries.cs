@@ -53,7 +53,7 @@ sealed partial class Vm
                 ulong repeat = 0x0101010101010101UL & Word.Mask(n * 8);
                 value = new(n * 8, (b.Value & 255) * repeat, (b.Known & 255) * repeat, b.Source, b.Formula);
             }
-            else value = Mem.Read(t.Source + offset, n * 8);
+            else value = Load(t.Source + offset, n * 8);
             Store(t.Dest + offset, value);
             state.Transfer = t with { Done = t.Done + n };
         }

@@ -174,6 +174,8 @@ try{
  const anonymous=await slice('decompile_function',{va:wrapperVa,inline_small:true});
  const getter=anonymous.optimization.summaries.find(s=>s.kind==='getter'&&s.inlined);
  assert.ok(getter);
+ const tight=await slice('decompile_function',{va:wrapperVa,inline_small:true,inline_cost:1});
+ assert.ok(tight.optimization.summaries.some(s=>s.cost>1&&!s.inlined));
  assert.ok(anonymous.code.includes(getter.expression));
  const named=await slice('decompile_function',{va:getter.target,wrapper:wrapperVa,ue_method});
  assert.ok(named.code.includes('::GetCurrentActionID('));
@@ -222,6 +224,10 @@ try{
  assert.equal(copyTransfer.rax,'0x301000');
  await assert.rejects(slice('decompile_function',{va:entry,trace,observed_only:true}),/not observed/);
  assert.ok(pathView.optimization.memory.reads.some(r=>r.address && r.version.startsWith(r.slot+'.')));
+ const paths=await call('vm_paths',{handle,traces:[trace]});
+ assert.ok(paths.callees.some(c=>c.entry===copy&&c.aliases.includes(0)));
+ assert.ok(paths.reads>0 && paths.writes>0);
+ assert.ok(pathView.code.includes('VM fold:'));
  const observed=await ssa(copy,{trace});
  checkSSA(observed);
  assert.ok(observed.trace.sites.length>0);
