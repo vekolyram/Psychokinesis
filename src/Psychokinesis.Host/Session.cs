@@ -69,6 +69,7 @@ sealed class Session(string root) : IDisposable
             };
         if (Any(r.Data) is State s) return Summary(id, s);
         if (r.Data is Jmap j) return j.Info();
+        if (r.Data is GhidraWorker worker) return worker.Info(id);
         return new { handle = id, image = r.ImageId, kind = ((Slice)r.Data).Kind, hot = true };
     }
     static object Summary(string id, State s) => new
@@ -214,6 +215,13 @@ sealed class Session(string root) : IDisposable
                 goto case "disassemble";
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));
+            case "ghidra_open":
+                Get<Image>(id);
+                foreach (var (key, item) in resources)
+                    if (item.ImageId == id && item.Data is GhidraWorker) return Describe(key);
+                return Describe(Add(id, new GhidraWorker(ct)));
+            case "ghidra_decompile":
+                return SliceResult(Get<GhidraWorker>(id).Decompile(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "xref": return SliceResult(image.Xrefs.Query(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "decompile":
             case "disassemble":

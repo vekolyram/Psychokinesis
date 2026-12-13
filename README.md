@@ -57,6 +57,32 @@ xref 每次最多扫描 64 KiB，从调用方给定的指令边界开始。相�
 - `features` 是可达代码的静态计数。标量异或、向量异或和清零分别计入 `xor`、`vectorXor` 和 `zero`，`byteXor` 是标量异或的子集。索引读取包含支持的读改写指令。操作共现不足以证明某种算法。函数视图复用解码缓存，无需提升 LowUIR。用 `unload` 释放切片，映像句柄可继续使用。
 - `ue_search` 默认按子串匹配。可设置 `token=true` 按分隔符和大小写边界匹配，例如查询 XOR 可以找到 BooleanXOR，同时排除 VertexOrphaned。
 
+## 按需使用 Ghidra
+
+Windows x64 下可以通过 [r2ghidra](https://github.com/radareorg/r2ghidra/releases/tag/6.2.6) 调用 Ghidra 的原生 C++ 反编译器。安装脚本从上游获取插件和 [radare2](https://github.com/radareorg/radare2/releases/tag/6.2.6) 的固定版本，按 SHA-256 校验后仅提取运行所需的组件和 x86 语言文件。本仓库不包含这些二进制文件。
+
+```powershell
+./tools/install-ghidra.ps1
+node tests/ghidra.mjs
+```
+
+先按前文构建服务，并运行 `./tests/build-fixture.ps1` 生成测试样本。安装脚本仅为当前 PowerShell 设置 `PK_GHIDRA_HOME`。从其他客户端启动时，在服务器的 `env` 中将该变量设为安装脚本打印的绝对路径，例如 `D:/path/to/Psychokinesis/.local/ghidra-6.2.6`。只使用自己信任的安装目录。轻量视图无需安装这个后端。
+
+以 `.local/transform.exe` 为例，I 是 `image_open` 返回的映像句柄，G 是 `ghidra_open` 返回的工作进程句柄。每次反编译均返回独立切片 D。
+
+| 工具 | arguments |
+| --- | --- |
+| ghidra_open | `{"handle":"I"}` |
+| ghidra_decompile | `{"handle":"G","limit":200}` |
+| ghidra_decompile | `{"handle":"G","signature":["u32","u8*","u32","u8*","u8"]}` |
+| summary | `{"handle":"G"}` |
+| unload | `{"handle":"D"}` |
+| unload | `{"handle":"G"}` |
+
+- 同一映像重复打开会复用工作进程。`summary` 单独报告进程的专用内存、启动次数和请求次数。卸载 G 会结束进程，已生成的切片可独立保存、恢复和卸载。处理超时或管道异常后，下一次请求会重新启动工作进程。
+- 服务按 `va`、`length` 和 `limit` 发现可达块。控制流有未覆盖出口时，请用 `decompile_function` 检查原因。服务只把可达机器码写入子进程的匿名内存，保留地址和块间距离，空洞用 `0xCC` 填充。子进程不会打开目标 EXE。全局数据、导入和外部函数体不在映射中，涉及它们的结果需另行核实。可用 `jmap` 为入口附带已绑定的候选名称。
+- 可选 `signature` 按返回值、参数的顺序列出已知类型，最多 16 个参数。支持 `i8/i16/i32/i64`、`u8/u16/u32/u64`、`u8*/u16*/u32*/u64*` 和 `ptr`，`void` 仅可用于返回值。仅本次请求生效。`signatureSource` 标记签名来自调用方还是自动推断。缺少调用方上下文时，自动推断可能把有返回值的函数误判为 void。
+
 ## 重放一次字段写入
 
 先运行 tests/build-fixture.ps1 生成小型 MSVC 示例。以下表格列出 tools/call 的 name 与 arguments。用返回的句柄替换 I、F、S、A、B。

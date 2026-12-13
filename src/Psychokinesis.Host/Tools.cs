@@ -14,6 +14,8 @@ record Tool(string Description, string Parameters)
         ["unload"] = new("Release a non-image handle. Optional persist saves first.", "handle! persist"),
         ["disassemble"] = new("Decode from VA by instruction length. Optional LowUIR and block stop.", "handle! va length limit block ir jmap timeout_ms"),
         ["decompile"] = new("Local LowUIR pseudocode, one block by default. Set linear to continue.", "handle! va length limit linear ir jmap timeout_ms"),
+        ["ghidra_open"] = new("Start or reuse the optional local Ghidra worker for this image. Release its handle with unload.", "handle!"),
+        ["ghidra_decompile"] = new("Use a ghidra_open handle to decompile a complete reachable code slice as C. Optional signature lists the return type first. Globals, imports and callees are not mapped.", "handle! va length limit jmap timeout_ms signature"),
         ["decompile_function"] = new("Reachable x64 function pseudocode with branches, loops, per-line VAs and operation counts. Stops at the runtime extent when available. Limit counts instructions. calls adds reachable call sites grouped by target.", "handle! va length limit jmap timeout_ms calls"),
         ["cfg"] = new("Reachable blocks with LowUIR pseudocode and successors. Follow branches inside the requested interval, stop at returns, do not enter calls.", "handle! va length limit jmap timeout_ms"),
         ["xref"] = new("Direct calls, jumps and static memory references in a VA range. Filter by target for incoming references. Continue at endExclusive.", "handle! va length limit cursor target jmap timeout_ms"),
@@ -47,6 +49,7 @@ record Tool(string Description, string Parameters)
         "length" or "size" or "max_steps" or "timeout_ms" or "max_depth" or "cursor" or "limit" or "index" => new { type = "integer", minimum = 0 },
         "calls" or "token" or "choice" or "skip" or "persist" or "block" or "linear" or "ir" or "unknown" => new { type = "boolean" },
         "args" => new { type = "array", items = new { type = "string" }, maxItems = 128 },
+        "signature" => new { type = "array", items = new { type = "string", @enum = GhidraWorker.SignatureTypes }, minItems = 1, maxItems = 17 },
         "regions" or "inputs" => new { type = "array", items = new { type = "object", properties = new { address = new { type = "string" }, size = new { type = "integer" }, value = new { type = "string" }, unknown = new { type = "boolean" } }, required = new[] { "address", "size" } } },
         "va" or "address" or "offset" or "base" or "object" or "mask" or "target" or "value" => new { type = "string", description = "0x-prefixed hex or decimal string" },
         _ => new { type = "string" }
