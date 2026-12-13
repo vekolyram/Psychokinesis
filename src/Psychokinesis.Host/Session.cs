@@ -215,6 +215,8 @@ sealed class Session(string root) : IDisposable
                 goto case "disassemble";
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));
+            case "function_flow": return SliceResult(new PointerFlow(image, p["jmap"] != null ? Plugin() : null, p, ct).Trace(cursor,limit));
+            case "ue_layout": return Plugin().Layout(p, cursor, limit, ct);
             case "ghidra_open":
                 Get<Image>(id);
                 foreach (var (key, item) in resources)

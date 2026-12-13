@@ -16,7 +16,9 @@ record Tool(string Description, string Parameters)
         ["decompile"] = new("Local LowUIR pseudocode, one block by default. Set linear to continue.", "handle! va length limit linear ir jmap timeout_ms"),
         ["ghidra_open"] = new("Start or reuse the optional local Ghidra worker for this image. Release its handle with unload.", "handle!"),
         ["ghidra_decompile"] = new("Use a ghidra_open handle to decompile a complete reachable code slice as C. Optional signature lists the return type first. Globals, imports and callees are not mapped.", "handle! va length limit jmap timeout_ms signature"),
-        ["decompile_function"] = new("Reachable x64 function pseudocode with branches, loops, per-line VAs and operation counts. Stops at the runtime extent when available. Limit counts instructions. calls adds reachable call sites grouped by target.", "handle! va length limit jmap timeout_ms calls"),
+        ["decompile_function"] = new("Reachable x64 function pseudocode with per-line VAs. Limit counts instructions. calls groups reachable calls. Use arg_types with jmap for field annotations.", "handle! va length limit jmap timeout_ms calls arg_types"),
+        ["function_flow"] = new("Track Win64 register origins, field accesses and returned aliases across bounded direct calls. Limit pages events. instructions bounds each context.", "handle! va length instructions depth max_functions jmap arg_types timeout_ms cursor limit"),
+        ["ue_layout"] = new("Recover paged inherited and inline fields, function parameter roles and return layout. Offset is relative to the root.", "handle! type! depth offset cursor limit"),
         ["cfg"] = new("Reachable blocks with LowUIR pseudocode and successors. Follow branches inside the requested interval, stop at returns, do not enter calls.", "handle! va length limit jmap timeout_ms"),
         ["xref"] = new("Direct calls, jumps and static memory references in a VA range. Filter by target for incoming references. Continue at endExclusive.", "handle! va length limit cursor target jmap timeout_ms"),
         ["slice_read"] = new("Read an immutable analysis slice.", "handle!"),
@@ -46,6 +48,8 @@ record Tool(string Description, string Parameters)
     };
     static object Property(string key) => key switch
     {
+        "arg_types" => new { type = "array", maxItems = 4, items = new { type = "string" }, description = "UE pointee paths for RCX, RDX, R8, R9. Empty strings skip registers." },
+        "depth" or "max_functions" or "instructions" => new { type = "integer", minimum = 0 },
         "length" or "size" or "max_steps" or "timeout_ms" or "max_depth" or "cursor" or "limit" or "index" => new { type = "integer", minimum = 0 },
         "calls" or "token" or "choice" or "skip" or "persist" or "block" or "linear" or "ir" or "unknown" => new { type = "boolean" },
         "args" => new { type = "array", items = new { type = "string" }, maxItems = 128 },

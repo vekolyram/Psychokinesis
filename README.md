@@ -57,6 +57,17 @@ xref 每次最多扫描 64 KiB，从调用方给定的指令边界开始。相�
 - `features` 是可达代码的静态计数。标量异或、向量异或和清零分别计入 `xor`、`vectorXor` 和 `zero`，`byteXor` 是标量异或的子集。索引读取包含支持的读改写指令。操作共现不足以证明某种算法。函数视图复用解码缓存，无需提升 LowUIR。用 `unload` 释放切片，映像句柄可继续使用。
 - `ue_search` 默认按子串匹配。可设置 `token=true` 按分隔符和大小写边界匹配，例如查询 XOR 可以找到 BooleanXOR，同时排除 VertexOrphaned。
 
+## 跨函数数据流与 UE 布局
+
+`function_flow` 从映像句柄和 VA 开始，对每个 Win64 调用上下文跟踪 RCX、RDX、R8、R9、栈地址、静态地址和 RAX 返回别名。汇合时只保留各前驱一致的来源。遇到调用先清除易失寄存器，仅在看完所有可达返回路径且结果一致时传播返回别名。寄存器中的值可能没被使用，不能据此推算参数个数。该分析不模拟任意内存、堆别名和间接调用目标。
+
+- `depth` 默认 1，最多 4 层直接调用。`max_functions` 默认 12，最多 32 个上下文。`instructions` 默认 192，最多 512 条指令，按函数计。`limit` 和 `cursor` 控制事件分页。检查 `capped`、`gaps` 和调用点的 `status` 判断覆盖范围。结果切片复用现有归档与卸载接口。
+- `function_flow` 和 `decompile_function` 都接受 `jmap` 和 `arg_types`。后者按上述寄存器顺序给出调用方确认的 UE 指针类型路径，空串表示跳过。UE 反射包装入口和原生实现的参数约定可能不同。字段名只在偏移唯一、宽度匹配时标注，取地址操作不要求读取宽度。对象范围内无法确认的偏移显示为 unresolved。
+- `ue_layout` 使用 jmap 句柄和完整 `type` 路径，返回继承链、成员相对根对象的字节偏移、位掩码、固定数组长度、越界标记和函数参数角色。默认展开一层内嵌结构体，最多四层。不会展开对象指针和容器元素。用 `offset` 反查层级，按 `fields.next` 继续翻页。非二次幂的对齐值只记录在 rawAlignment 中。
+- 函数视图会按 [Windows x64 链式展开信息](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64#chained-unwind-info-structures) 合并连续片段。仅当后续记录的父记录与已接纳的完整三元组相符时合并，单次最多 32 段。非连续片段仍按越界出口报告。
+
+本地卡牌目录回归使用实际 PE 和匹配的 jmap。运行 `node tests/card-flow.mjs "路径/程序.exe" "路径/反射.jmap"`。可追加输出目录参数，启用下方的 Ghidra 后端并导出原文和布局。请使用独立目录，同名报告会被覆盖。
+
 ## 按需使用 Ghidra
 
 Windows x64 下可以通过 [r2ghidra](https://github.com/radareorg/r2ghidra/releases/tag/6.2.6) 调用 Ghidra 的原生 C++ 反编译器。安装脚本从上游获取插件和 [radare2](https://github.com/radareorg/radare2/releases/tag/6.2.6) 的固定版本，按 SHA-256 校验后仅提取运行所需的组件和 x86 语言文件。本仓库不包含这些二进制文件。

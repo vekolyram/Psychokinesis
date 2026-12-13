@@ -165,7 +165,16 @@ sealed class Image : IDisposable
             : "unknown";
     }
     public (ulong Start, ulong End)? RuntimeRange(ulong va)
+        => Lookup(va, out _) is { } row ? (Base + row.Begin, Base + row.End) : null;
+
+    readonly record struct RuntimeRecord(uint Begin, uint End, uint Unwind)
     {
+        public static RuntimeRecord Parse(ReadOnlySpan<byte> bytes) =>
+            new(BitConverter.ToUInt32(bytes), BitConverter.ToUInt32(bytes[4..]), BitConverter.ToUInt32(bytes[8..]));
+    }
+    RuntimeRecord? Lookup(ulong va, out int index)
+    {
+        index = -1;
         int lo = 0, hi = unwindCount - 1;
         Span<byte> row = stackalloc byte[12];
         while (lo <= hi)
@@ -175,9 +184,31 @@ sealed class Image : IDisposable
             ulong begin = Base + BitConverter.ToUInt32(row), end = Base + BitConverter.ToUInt32(row[4..]);
             if (va < begin) hi = mid - 1;
             else if (va >= end) lo = mid + 1;
-            else return (begin, end);
+            else { index = mid; return RuntimeRecord.Parse(row); }
         }
         return null;
+    }
+    // Windows x64 shrink-wrapping can split a function into contiguous
+    // RUNTIME_FUNCTIONs. Never join purely because the RVAs are adjacent.
+    public (ulong Start, ulong End)? FunctionRange(ulong va)
+    {
+        if (Lookup(va, out int index) is not { } first) return null;
+        var members = new HashSet<RuntimeRecord> { first };
+        uint end = first.End;
+        Span<byte> bytes = stackalloc byte[12];
+        while (++index < unwindCount && members.Count < 32)
+        {
+            if (Read(Base + unwindRva + (uint)index * 12, bytes) != 12) break;
+            var next = RuntimeRecord.Parse(bytes);
+            if (next.Begin != end || next.End <= end || next.End > Size ||
+                next.Unwind == 0 || next.Unwind >= Size || Read(Base + next.Unwind, bytes[..4]) != 4) break;
+            if (bytes[0] is not (0x21 or 0x22)) break;
+            uint skip = 4u + 2u * ((uint)(bytes[2] + 1) & ~1u);
+            if (Read(Base + next.Unwind + skip, bytes) != 12 || !members.Contains(RuntimeRecord.Parse(bytes))) break;
+            members.Add(next);
+            end = next.End;
+        }
+        return (Base + first.Begin, Base + end);
     }
     public Instruction Decode(ulong va, bool lift = true)
     {

@@ -170,7 +170,7 @@ sealed class GhidraWorker : IDisposable
     {
         ulong entry = p.A("va", image.Entry);
         var signature = Signature(p["signature"]);
-        var graph = ControlFlow.Discover(image, p, ct, ceiling: image.RuntimeRange(entry)?.End);
+        var graph = ControlFlow.Discover(image, p, ct, ceiling: image.FunctionRange(entry)?.End);
         if (graph.Count == 0 || graph.Exits.Count != 0)
             throw new VmStop("Incomplete CFG: " + string.Join(", ", graph.Exits.Values.Distinct().Take(3)) +
                 ". Inspect decompile_function before requesting Ghidra.");

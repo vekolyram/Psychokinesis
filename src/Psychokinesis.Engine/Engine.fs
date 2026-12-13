@@ -145,7 +145,9 @@ module private Eval =
     | _ -> invalidOp "UnsupportedExpression"
 
 // Typed decode for the function view. No disassembly parsing or LowUIR lift.
-type OperandView = { Kind: string; Text: string; Bits: int; Indexed: bool }
+type OperandView =
+  { Kind: string; Text: string; Bits: int; Indexed: bool
+    BaseReg: string; Displacement: int64 }
 type NativeView = { Op: string; Width: int; Args: OperandView[]; Plain: bool }
 
 module private Native =
@@ -155,8 +157,8 @@ module private Native =
     let reg (r:Register) = r.ToString().ToLowerInvariant()
     let number (v:int64) = if v < 0L then $"-0x{-v:x}" else $"0x{v:x}"
     let operand = function
-      | OprReg r -> { Kind="reg"; Text=reg r; Bits=int i.MainOperationSize; Indexed=false }
-      | OprImm(v,t) -> { Kind="imm"; Text=number v; Bits=int t; Indexed=false }
+      | OprReg r -> { Kind="reg"; Text=reg r; Bits=int i.MainOperationSize; Indexed=false; BaseReg=""; Displacement=0L }
+      | OprImm(v,t) -> { Kind="imm"; Text=number v; Bits=int t; Indexed=false; BaseReg=""; Displacement=v }
       | OprMem(b,idx,disp,t) ->
         let mutable address = b |> Option.map reg |> Option.defaultValue ""
         let mutable delta = defaultArg disp 0L
@@ -172,8 +174,10 @@ module private Native =
         if address = "" then address <- number delta
         elif delta < 0L then address <- address + " - " + number (-delta)
         elif delta > 0L then address <- address + " + " + number delta
-        { Kind="mem"; Text=address; Bits=int t; Indexed=idx.IsSome }
-      | _ -> { Kind="other"; Text="?"; Bits=0; Indexed=false }
+        { Kind="mem"; Text=address; Bits=int t; Indexed=idx.IsSome
+          BaseReg=b |> Option.map reg |> Option.defaultValue ""
+          Displacement=defaultArg disp 0L }
+      | _ -> { Kind="other"; Text="?"; Bits=0; Indexed=false; BaseReg=""; Displacement=0L }
     let args =
       match i.Operands with
       | NoOperand -> [||]

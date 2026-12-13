@@ -8,7 +8,7 @@ interface IReversePlugin : IDisposable
     object Info();
 }
 record Field(string Owner, string Name, int Offset, int Size, int Count, int Mask, string Type);
-sealed class Jmap : IReversePlugin
+sealed partial class Jmap : IReversePlugin
 {
     public string Name => "ue-jmap";
     readonly record struct Item(long Pos, int Length);
@@ -114,6 +114,7 @@ sealed class Jmap : IReversePlugin
             "Struct" => Str(p, "struct"),
             "Enum" => Str(p, "enum"),
             "Object" or "Class" => Str(p, "property_class") + "*",
+            "WeakObject" or "SoftObject" or "LazyObject" => "T" + kind + "Ptr<" + Str(p, "property_class") + ">",
             "Array" or "Optional" => "T" + kind + "<" + TypeName(p.GetProperty("inner")) + ">",
             "Set" => "TSet<" + TypeName(p.GetProperty("key_prop")) + ">",
             "Map" => "TMap<" + TypeName(p.GetProperty("key_prop")) + ", " + TypeName(p.GetProperty("value_prop")) + ">",

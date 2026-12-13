@@ -11,20 +11,25 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     readonly Dictionary<ulong, int> incoming = graph.Blocks.SelectMany(b => b.Next).CountBy(x => x).ToDictionary();
     readonly HashSet<ulong> nested = [];
     readonly List<string> lines = [], lineVa = [];
+    Dictionary<ulong,string>? notes;
     int loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback;
 
     public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct)
     {
         var start = p.A("va", image.Entry);
-        var extent = image.RuntimeRange(start);
+        var extent = image.FunctionRange(start);
         var graph = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
-        return new Decompiler(graph, ue, ct).Emit(extent, p.B("calls") ? image : null);
+        var view = new Decompiler(graph, ue, ct);
+        if (p["arg_types"] != null) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
+        return view.Emit(extent, p.B("calls") ? image : null);
     }
 
     static string Label(ulong va) => $"L_{va:x}";
     string Go(ulong va) => blocks.ContainsKey(va) ? $"goto {Label(va)};" : $"exit_to({Hex(va)});";
     void Line(ulong pc, int depth, string text)
     {
+        if (depth > 0 && notes?.GetValueOrDefault(pc) is string note)
+            text += " /* " + note.Replace("*/", "* /").ReplaceLineEndings(" ") + " */";
         lines.Add(new string(' ', depth * 2) + text);
         lineVa.Add(Hex(pc));
     }
@@ -40,6 +45,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             return $"asm({ins.Text});";
         }
         if (!i.Plain || args.Any(x => x.Kind == "other")) return Raw();
+        if (i.Op == "CDQE") return "rax = sext(eax);";
         string a = args.Length > 0 ? Value(args[0]) : "";
         string b = args.Length > 1 ? Value(args[1]) : "";
         if (args.Length == 1 && i.Op.StartsWith("SET", StringComparison.Ordinal))
