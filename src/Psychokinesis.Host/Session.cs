@@ -276,6 +276,7 @@ sealed class Session(string root) : IDisposable
                 {
                     var state = new State { Pc = p.A("va", image.Entry), Space = Space() };
                     state.Entry = state.Pc;
+                    if (p.B("observe")) state.Profile = new();
                     if (p["ssa"] != null)
                     {
                         string key = p.S("ssa");

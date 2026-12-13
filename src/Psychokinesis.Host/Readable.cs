@@ -1,0 +1,425 @@
+using Psychokinesis.Engine;
+using static Wire;
+using static Ssa;
+
+// Presentation pass. Only immutable expressions (inputs, literals and named
+// call results) may be duplicated across blocks. Memory stays at its load site.
+sealed class Readable
+{
+    static readonly string[] Abi = ["RCX", "RDX", "R8", "R9"];
+    readonly Ssa.Analysis a;
+    readonly Image image;
+    readonly HashSet<ulong> modeled;
+    readonly Dictionary<ulong, int> prefixes = [];
+    // Only show a contiguous prefix read before redefinition in a direct
+    // callee's entry block. Keep the unfiltered register snapshot in evidence.
+    int Prefix(ulong target)
+    {
+        if (prefixes.TryGetValue(target, out int n)) return n;
+        if (prefixes.Count >= 32 || image.Find(target)?.Execute != true) return 0;
+        var written = new HashSet<string>();
+        var inputs = new HashSet<string>();
+        ulong pc = target;
+        try
+        {
+            for (int j = 0; j < 16; j++)
+            {
+                var i = image.Decode(pc);
+                if (i.IsCall || i.IsReturn) break;
+                var (reads, writes, opaque) = i.Effects();
+                if (opaque) break;
+                if (i.Native() is not { Op: "XOR", Args: [{ Kind: "reg" } x, var y] } || x.Text != y.Text)
+                    inputs.UnionWith(reads.Where(r => !written.Contains(r)));
+                written.UnionWith(writes);
+                if (i.Branch) break;
+                pc += i.Length;
+            }
+        }
+        catch (Exception e) when (e is VmStop or InvalidOperationException) { }
+        return prefixes[target] = Abi.TakeWhile(inputs.Contains).Count();
+    }
+    string? Literal(ulong address)
+    {
+        if (image.Find(address) is not { Write: false, Execute: false }) return null;
+        Span<byte> buffer = stackalloc byte[160];
+        int count = image.Read(address, buffer);
+        for (int i = 0; i + 1 < count; i += 2)
+        {
+            if (buffer[i + 1] != 0) break;
+            if (buffer[i] == 0 && i >= 8) return "L\"" + System.Text.Encoding.Unicode.GetString(buffer[..i]) + "\"";
+            if (buffer[i] is < 32 or > 126 or 34 or 92) break;
+        }
+        return null;
+    }
+    readonly Dictionary<string, string> expr = [];
+    readonly Dictionary<string, NativeArg> args = [];
+    readonly Dictionary<string, Instruction> defs = [];
+    readonly Dictionary<string, int> uses;
+    readonly ILookup<ulong, ExecutionProfile.Step>? steps;
+    readonly Dictionary<ulong, int> prepared = [];
+    readonly HashSet<string> returnOnly = [];
+    readonly HashSet<ulong> dead = [];
+    readonly List<object> transfers = [];
+    readonly bool specialize;
+    public readonly Prototype? Signature;
+    public readonly Dictionary<ulong, string> Lines = [];
+    public readonly Dictionary<ulong, string> Conditions = [];
+    readonly Dictionary<string, ulong> copies = [];
+    readonly HashSet<(ulong Site, string Id)> substituted = [];
+    readonly Dictionary<string, string> inherited = [];
+    int folded, evaluated;
+    public object Report => new
+    {
+        candidate = Signature?.Header,
+        wrapper = Signature?.Wrapper,
+        dead = dead.Count,
+        folded,
+        evaluated,
+        inherited,
+        transfers,
+        scope = specialize ? "observed only" : "static with optional trace hints"
+    };
+
+    static string Reg(string text) => text switch
+    {
+        "al" or "ax" or "eax" => "RAX",
+        "cl" or "cx" or "ecx" => "RCX",
+        "dl" or "dx" or "edx" => "RDX",
+        "bl" or "bx" or "ebx" => "RBX",
+        "edi" or "dil" or "di" => "RDI",
+        "esi" or "sil" or "si" => "RSI",
+        ['r', >= '0' and <= '9', ..] when text[^1] is 'd' or 'w' or 'b' => text[..^1].ToUpperInvariant(),
+        _ => text.ToUpperInvariant()
+    };
+    string Id(ulong pc, string reg)
+    {
+        int index = Array.IndexOf(a.Effects[pc].Reads, Reg(reg));
+        return index < 0 ? "" : a.Uses[pc][index];
+    }
+    static string Number(ulong x) => x < 10 ? x.ToString() : Hex(x);
+    string Value(ulong pc, OperandView op)
+    {
+        if (op.Kind == "imm") return op.Displacement is >= 0 and < 10 ? op.Displacement.ToString() : op.Text;
+        if (op.Kind == "reg")
+        {
+            var id = Id(pc, op.Text);
+            if (!expr.TryGetValue(id, out var x)) return op.Text;
+            if (args.TryGetValue(id, out var arg) && !arg.Pointer && arg.Size * 8 == op.Bits) return x;
+            return op.Bits == 64 || x == "0" ? x : $"u{op.Bits}({x})";
+        }
+        if (op.Kind != "mem") return op.Text;
+        var key = Id(pc, op.BaseReg);
+        if (!op.Indexed && op.Displacement == 0 && args.GetValueOrDefault(key) is { Pointer: true } p && p.Size * 8 == op.Bits)
+            return "*" + p.Name;
+        var address = op.Text;
+        if (op.BaseReg.Length > 0 && address.StartsWith(op.BaseReg) && expr.TryGetValue(key, out var baseExpr))
+            address = baseExpr + address[op.BaseReg.Length..];
+        return $"u{op.Bits}[{address}]";
+    }
+    string? Test(Instruction i, string op)
+    {
+        var v = i.Native();
+        if (!v.Plain || v.Op is not ("CMP" or "TEST") || v.Args is not [var left, var right]) return null;
+        var x = Value(i.Address, left);
+        var y = Value(i.Address, right);
+        if (v.Op == "TEST") { if (x != y) x = $"({x} & {y})"; y = "0"; }
+        else if (left.Kind == "reg" && right.Kind == "imm" && args.GetValueOrDefault(Id(i.Address, left.Text)) is { } arg && arg.Size * 8 == left.Bits)
+            y = arg.Enum?.GetValueOrDefault(right.Displacement) ?? y;
+        return op switch { "JZ" or "JE" => $"{x} == {y}", "JNZ" or "JNE" => $"{x} != {y}", _ => null };
+    }
+    public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, CancellationToken ct)
+    {
+        this.image = image;
+        modeled = modeledSites;
+        Signature = signature;
+        specialize = only;
+        steps = profile?.Steps.ToLookup(s => s.Site);
+        a = Analyze(image, graph, ct, conservativeCalls: true);
+        var code = graph.Blocks.SelectMany(b => b.Body).ToArray();
+        foreach (var i in code)
+            foreach (var w in a.Effects[i.Address].Writes) defs[Def(i.Address, w)] = i;
+        uses = a.Uses.Values.SelectMany(x => x).Concat(a.Phis.SelectMany(p => p.Incoming.Values)).CountBy(x => x).ToDictionary();
+        if (signature != null)
+            foreach (var (reg, arg) in Abi.Zip(signature.Args)) { expr[reg + ".in"] = arg.Name; args[reg + ".in"] = arg; }
+        if (only && steps != null)
+        {
+            // Seed a callee only when every observed entry has a matching call.
+            var callers = profile!.Steps.Where(s => s.Next == graph.Entry && !s.Modeled && s.Args != null).ToArray();
+            if (callers.Length == steps[graph.Entry].Count())
+                for (int n = 0; n < Abi.Length; n++)
+                    if (Same(callers.Select(s => s.Args![n])) is ulong x)
+                    {
+                        inherited[Abi[n]] = Hex(x);
+                        expr.TryAdd(Abi[n] + ".in", Number(x));
+                    }
+        }
+        // Synthetic RAX liveness on calls and RET is not evidence of a
+        // consumed C++ result. Keep raw RAX visible at the ABI boundary.
+        var abiOnly = code.Where(i => i.IsReturn || i.IsCall && !i.Indirect)
+            .Select(i => Id(i.Address, "RAX")).CountBy(id => id);
+        foreach (var (id, count) in abiOnly)
+            if (uses.GetValueOrDefault(id) == count) returnOnly.Add(id);
+        if (graph.Exits.Count == 0) Eliminate(code);
+        foreach (var b in graph.Blocks)
+        {
+            ct.ThrowIfCancellationRequested();
+            for (int k = 0; k < b.Body.Count; k++)
+            {
+                var i = b.Body[k];
+                if (i.IsCall)
+                {
+                    // The final straight-line setup can supply arguments that
+                    // the callee forwards or uses beyond its first branch.
+                    var setup = new HashSet<string>();
+                    for (int j = k - 1; j >= Math.Max(0, k - 6); j--)
+                    {
+                        var prior = b.Body[j];
+                        if (prior.IsCall || prior.Native() is not { Plain: true, Op: "MOV" or "LEA" or "MOVZX", Args: [var dst, _] }) break;
+                        if (dst.Kind == "reg" && Id(i.Address, Reg(dst.Text)) == Def(prior.Address, Reg(dst.Text))) setup.Add(Reg(dst.Text));
+                    }
+                    prepared[i.Address] = Abi.TakeWhile(setup.Contains).Count();
+                }
+                Visit(b.Body, k);
+            }
+        }
+        // Never drop a copy if an unrendered operation, exit, or phi still needs it.
+        if (graph.Exits.Count == 0)
+            foreach (var (id, site) in copies)
+            {
+                if (uses.GetValueOrDefault(id) == 0 || substituted.Count(x => x.Id == id) != uses[id]) continue;
+                Lines[site] = "";
+                folded++;
+            }
+        Frame(graph);
+    }
+    // Hide only paired Win64 saves/restores in a fixed stack frame. Keep the
+    // allocation (the body can still refer to rsp) and reject dynamic frames.
+    void Frame(ControlFlow.Graph graph)
+    {
+        if (graph.Blocks.Count == 0 || graph.Exits.Count != 0 || graph.Blocks.Any(b => b.Next.Contains(graph.Entry))) return;
+        var entry = graph.Blocks[0].Body;
+        var saves = new List<(string Reg, long Offset)>();
+        var pushes = new List<string>();
+        var hide = new HashSet<ulong>();
+        static bool Saved(string r) => r is "rbx" or "rbp" or "rsi" or "rdi" or "r12" or "r13" or "r14" or "r15";
+        int k = 0;
+        while (k < entry.Count && entry[k].Native() is { Plain: true, Op: "MOV", Args: [{ Kind: "mem", BaseReg: "rsp", Indexed: false, Bits: 64, Displacement: >= 8 and <= 32 } slot, { Kind: "reg" } src] } && Saved(src.Text))
+        {
+            saves.Add((src.Text, slot.Displacement));
+            hide.Add(entry[k++].Address);
+        }
+        while (k < entry.Count && entry[k].Native() is { Plain: true, Op: "PUSH", Args: [{ Kind: "reg" } reg] } && Saved(reg.Text))
+        {
+            pushes.Add(reg.Text);
+            hide.Add(entry[k++].Address);
+        }
+        if (hide.Count == 0 || k >= entry.Count || entry[k].Native() is not { Plain: true, Op: "SUB", Args: [{ Text: "rsp" }, { Kind: "imm", Displacement: > 0 and <= 65536 } allocation] }) return;
+        long size = allocation.Displacement;
+        var begin = entry[k].Address;
+        var ends = new HashSet<ulong>();
+        foreach (var block in graph.Blocks.Where(b => b.Body[^1].IsReturn))
+        {
+            int j = block.Body.Count - 1;
+            foreach (var reg in pushes)
+            {
+                if (--j < 0 || block.Body[j].Native() is not { Plain: true, Op: "POP", Args: [var d] } || d.Text != reg) return;
+                hide.Add(block.Body[j].Address);
+            }
+            if (--j < 0 || block.Body[j].Native() is not { Plain: true, Op: "ADD", Args: [{ Text: "rsp" }, { Kind: "imm" } n] } || n.Displacement != size) return;
+            ends.Add(block.Body[j].Address);
+            var restore = saves.ToHashSet();
+            for (int t = 0; t < saves.Count; t++)
+            {
+                if (--j < 0 || block.Body[j].Native() is not { Plain: true, Op: "MOV", Args: [var dst, { Kind: "mem", Bits: 64, BaseReg: "rsp", Indexed: false } addr] } ||
+                    !restore.Remove((dst.Text, addr.Displacement - size - pushes.Count * 8))) return;
+                hide.Add(block.Body[j].Address);
+            }
+        }
+        if (ends.Count == 0) return;
+        foreach (var ins in graph.Blocks.SelectMany(b => b.Body))
+        {
+            var pc = ins.Address;
+            if (hide.Contains(pc) || pc == begin || ends.Contains(pc) || ins.IsReturn || ins.IsCall) continue;
+            if (a.Effects[pc].Opaque || a.Effects[pc].Writes.Contains("RSP")) return;
+            foreach (var m in ins.Native().Args.Where(x => x.BaseReg == "rsp"))
+                if (m.Indexed || (m.Displacement >= size && m.Displacement < size + pushes.Count * 8) ||
+                    saves.Any(s => Math.Abs(m.Displacement - size - pushes.Count * 8 - s.Offset) < 8)) return;
+        }
+        foreach (var pc in hide.Concat(ends)) Lines[pc] = "";
+        Lines[begin] = $"auto rsp = stack_frame({Hex((ulong)size)}, saved: {pushes.Count + saves.Count});";
+        folded += hide.Count + ends.Count;
+    }
+
+    // Mark backwards through phi inputs, including flags. Retain potentially
+    // faulting reads, ABI-preserved registers, opaque ops and partial slices.
+    void Eliminate(Instruction[] code)
+    {
+        var phi = a.Phis.ToDictionary(p => p.Id);
+        var live = new HashSet<ulong>();
+        Queue<string> todo = new();
+        void Keep(Instruction i)
+        {
+            if (!live.Add(i.Address)) return;
+            foreach (var id in a.Uses[i.Address]) todo.Enqueue(id);
+        }
+        foreach (var i in code)
+        {
+            var e = a.Effects[i.Address];
+            var v = i.Native();
+            if (e.Opaque || !v.Plain || e.Reads.Contains("MEM") || e.Writes.Contains("MEM") ||
+                v.Op is not ("MOV" or "LEA" or "MOVZX" or "XOR" or "AND" or "OR" or "ADD" or "SUB") ||
+                v.Args is not [{ Kind: "reg" } dst, _] || Reg(dst.Text) is not ("RAX" or "RCX" or "RDX" or "R8" or "R9" or "R10" or "R11")) Keep(i);
+        }
+        HashSet<string> seen = [];
+        while (todo.TryDequeue(out var id))
+        {
+            if (!seen.Add(id)) continue;
+            if (defs.TryGetValue(id, out var producer)) Keep(producer);
+            if (phi.TryGetValue(id, out var merge)) foreach (var v in merge.Incoming.Values) todo.Enqueue(v);
+        }
+        foreach (var i in code) if (!live.Contains(i.Address)) dead.Add(i.Address);
+    }
+    string OriginId(string id)
+    {
+        for (int depth = 0; depth < 8 && defs.TryGetValue(id, out var i); depth++)
+        {
+            if (i.Native() is not { Plain: true, Op: "MOV", Args: [{ Kind: "reg", Bits: 64 }, { Kind: "reg" } src] }) break;
+            id = Id(i.Address, src.Text);
+        }
+        return id;
+    }
+    static ulong? Same(IEnumerable<ulong?> values) => values.Distinct().Take(2).ToArray() is [var v] ? v : null;
+    static string? Show(ulong? v) => v.HasValue ? Hex(v.Value) : null;
+    void Transfer(Instruction i, NativeView v)
+    {
+        var pc = i.Address;
+        var samples = steps?[pc].ToArray() ?? [];
+        var target = Same(samples.Select(s => s.Modeled ? null : (ulong?)s.Next));
+        var slot = Same(samples.Select(s => s.Load is { Bits: 64 } r && r.Value == s.Next ? (ulong?)r.Address : null));
+        string? candidate = null;
+        if (i.Target == null && v.Args is [{ Kind: "mem", Indexed: false, Displacement: >= 0 and <= 65536 } mem] && mem.Displacement % 8 == 0 &&
+            defs.TryGetValue(Id(pc, mem.BaseReg), out var load) && load.Native() is { Plain: true, Op: "MOV", Args: [{ Bits: 64 }, { Kind: "mem", Indexed: false, Displacement: 0, Bits: 64 } src] } &&
+            src.BaseReg.Length > 0 && OriginId(Id(load.Address, src.BaseReg)) == OriginId(Id(pc, "rcx")) && Id(pc, "rcx").Length > 0)
+            candidate = $"vslot({expr.GetValueOrDefault(Id(pc, "rcx"), "rcx")}, {mem.Displacement / 8})";
+        var result = Same(samples.Select(s => s.Result));
+        var values = Abi.Select((_, k) => Same(samples.Select(s => s.Args?[k]))).ToArray();
+        if (samples.Length > 0 || candidate != null)
+            transfers.Add(new
+            {
+                site = Hex(pc),
+                candidate,
+                samples = samples.Length,
+                target = Show(target),
+                slot = Show(slot),
+                registers = values.Select(Show),
+                rax = Show(result),
+                targets = samples.Select(x => Hex(x.Next)).Distinct().Take(8)
+            });
+        if (!i.IsCall || modeled.Contains(pc)) return;
+        var name = candidate ?? (i.Target is ulong dest ? $"sub_{dest:x}" : v.Args.Length == 1 ? $"(*{Value(pc, v.Args[0])})" : "indirect");
+        List<string> actual = [];
+        int count = i.Target is ulong callee ? Prefix(callee) : candidate != null ? 1 : 0;
+        count = Math.Max(count, prepared.GetValueOrDefault(pc));
+        for (int k = 0; k < count; k++)
+        {
+            var id = Id(pc, Abi[k]);
+            if (specialize && values[k] is ulong n) actual.Add(Number(n));
+            else if (expr.TryGetValue(id, out var arg)) { actual.Add(arg); if (!i.Indirect) substituted.Add((pc, id)); }
+            else if (defs.TryGetValue(id, out var def) && !def.IsCall) actual.Add(Abi[k].ToLowerInvariant());
+            else break;
+        }
+        actual.Add("...");
+        var output = Def(pc, "RAX");
+        var local = $"result_{pc:x}";
+        bool consumed = uses.ContainsKey(output) && !returnOnly.Contains(output);
+        if (consumed) expr[output] = specialize && result.HasValue ? Number(result.Value) : local;
+        string note = candidate == null ? "" : " /* virtual candidate */";
+        if (target.HasValue && i.Target == null) note += $" /* VM → {Hex(target.Value)} */";
+        Lines[pc] = (consumed ? $"rax = {local} = " : "") + $"{name}({string.Join(", ", actual)});" + note;
+    }
+    void Visit(List<Instruction> body, int k)
+    {
+        var i = body[k];
+        var pc = i.Address;
+        var v = i.Native();
+        if (dead.Contains(pc)) { Lines[pc] = ""; return; }
+        if (i.IsCall || i.Indirect && !i.IsReturn) { Transfer(i, v); return; }
+        if (i.IsReturn && Signature is { ReturnBytes: > 0 } sig)
+        {
+            var reg = sig.ReturnBytes switch { 1 => "al", 2 => "ax", 4 => "eax", _ => "rax" };
+            var id = Id(pc, "rax");
+            // A final helper may preserve RAX. Avoid attributing the return to
+            // that call solely because the ABI permits it to clobber RAX.
+            string x = defs.GetValueOrDefault(id)?.IsCall != true && expr.TryGetValue(id, out var s) ? sig.ReturnBytes == 8 ? s : $"u{sig.ReturnBytes * 8}({s})" : reg;
+            Lines[pc] = sig.Result == "bool" ? $"return {x} != 0;" : $"return {x};";
+        }
+        if (!v.Plain || a.Effects[pc].Opaque) return;
+        if (v is { Op: "LEA", Args: [{ Kind: "reg", Bits: 64 } d, { BaseReg: "rip", Indexed: false } ptr] } && Literal(Address(ptr.Text)) is string literal)
+        {
+            var output = Def(pc, Reg(d.Text));
+            expr[output] = literal;
+            copies[output] = pc;
+            Lines[pc] = $"{d.Text} = {literal};";
+        }
+        if (v.Args is [{ Kind: "reg", Bits: 32 or 64 } dest, ..] && v.Op is "XOR" or "ADD" or "SUB" or "AND" or "OR" or "SHL" or "SHR" or "MOVZX" or "LEA")
+        {
+            var register = Reg(dest.Text);
+            if (v.Op == "XOR" && v.Args is [_, var other] && dest.Text == other.Text) expr[Def(pc, register)] = "0";
+            else if (specialize && Same(steps![pc].Select(s => s.Written == register ? s.Data : null)) is ulong number)
+            {
+                expr[Def(pc, register)] = Number(number);
+                evaluated++;
+            }
+        }
+        if (specialize && k + 2 == body.Count && body[k + 1].Conditional && v.Op is ("CMP" or "TEST") &&
+            !a.Effects[pc].Reads.Contains("MEM") && a.Effects[pc].Writes.All(w => uses.GetValueOrDefault(Def(pc, w)) ==
+                (a.Uses[body[k + 1].Address].Contains(Def(pc, w)) ? 1 : 0)) && steps![body[k + 1].Address].Select(x => x.Next).Distinct().Count() == 1)
+        {
+            Lines[pc] = "";
+            folded++;
+        }
+        if (k + 1 < body.Count && Test(i, body[k + 1].Native().Op) is { } test) Conditions[body[k + 1].Address] = test;
+        if (k + 3 < body.Count && v is { Op: "XOR", Args: [{ Text: "eax" }, { Text: "eax" }] } &&
+            body[k + 2].Native() is { Plain: true, Op: "SETZ" or "SETNZ" or "SETE" or "SETNE", Args: [{ Text: "al" }] } set &&
+            !a.Uses[body[k + 1].Address].Contains(Def(pc, "RAX")) && Test(body[k + 1], "J" + set.Op[3..]) is string pred && body[k + 3].Native() is { Plain: true, Op: "MOV", Args: [{ Kind: "mem", Bits: 32 } store, { Text: "eax" }] } &&
+            store.BaseReg != "rax" && !store.Indexed && k + 5 == body.Count && body[k + 4].IsReturn && Signature?.ReturnBytes == 0)
+        {
+            Lines[pc] = Lines[body[k + 1].Address] = Lines[body[k + 2].Address] = "";
+            Lines[body[k + 3].Address] = $"{Value(body[k + 3].Address, store)} = ({pred}) ? 1 : 0;";
+            folded += 3;
+        }
+        if (v is { Op: "LEA", Args: [{ Kind: "reg", Bits: 64 } destReg, { BaseReg: "rsp", Indexed: false } addr] } &&
+            uses.GetValueOrDefault(Def(pc, Reg(destReg.Text))) == 1 && Reg(destReg.Text) != "RSP")
+        {
+            var call = body.Skip(k + 1).Take(5).FirstOrDefault(t => t.IsCall);
+            if (call != null && Id(call.Address, Reg(destReg.Text)) == Def(pc, Reg(destReg.Text)) &&
+                Id(pc, "rsp") == Id(call.Address, "rsp") && Id(pc, "rsp").Length != 0)
+            {
+                expr[Def(pc, Reg(destReg.Text))] = "(" + addr.Text + ")";
+                copies[Def(pc, Reg(destReg.Text))] = pc;
+            }
+        }
+        if (Lines.ContainsKey(pc) || v.Args is not [var dst, var src] || v.Op != "MOV" || src.Kind == "other") return;
+        var rhs = Value(pc, src);
+        if (dst.Kind == "mem" && !dst.Indexed && src.Kind == "imm" && expr.ContainsKey(Id(pc, dst.BaseReg)))
+            substituted.Add((pc, Id(pc, dst.BaseReg)));
+        if (dst.Kind == "mem") { Lines[pc] = $"{Value(pc, dst)} = {rhs};"; return; }
+        if (dst.Kind != "reg" || dst.Bits is not (32 or 64)) return;
+        var idOut = Def(pc, Reg(dst.Text));
+        var source = Id(pc, src.Text);
+        if (src.Kind == "imm" && dst.Bits == 64 || src.Kind == "reg" && dst.Bits == 64 && expr.ContainsKey(source))
+        {
+            expr[idOut] = rhs;
+            if (Reg(dst.Text) != "RSP" && !Reg(dst.Text).StartsWith("XMM")) copies[idOut] = pc;
+            if (src.Kind == "reg") substituted.Add((pc, source));
+            if (args.TryGetValue(source, out var arg)) args[idOut] = arg;
+        }
+        if (specialize && src.Kind == "mem" && Same(steps![pc].Select(s => s.Load?.Bits == dst.Bits ? s.Load.Value : null)) is ulong value)
+        {
+            expr[idOut] = Number(value);
+            rhs = $"{rhs} /* VM = {Number(value)} */";
+            evaluated++;
+        }
+        Lines[pc] = $"{dst.Text} = {rhs};";
+    }
+}

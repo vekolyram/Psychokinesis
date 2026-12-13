@@ -52,7 +52,7 @@ static class ControlFlow
     }
 
     internal static Graph Discover(Image image, JsonObject p, CancellationToken ct,
-        Func<Instruction,int>? lineCost = null, ulong? ceiling = null)
+        Func<Instruction,int>? lineCost = null, ulong? ceiling = null, ExecutionProfile? profile = null)
     {
         ulong start = p.A("va", image.Entry), end = checked(start + (uint)p.N("length", 4096, 65536));
         end = Math.Min(end, ceiling ?? end);
@@ -69,6 +69,9 @@ static class ControlFlow
             if (target < start || target >= end) exits[target] = "outside";
             else if (leaders.Add(target)) work.Enqueue(target);
         }
+        var visited = profile?.Steps.ToLookup(s => s.Site);
+        if (visited != null && !visited.Contains(start)) throw new VmStop("Entry not observed");
+        var edges = new Dictionary<ulong, List<ulong>>();
         Queue(start);
         while (work.TryDequeue(out var pc))
         {
@@ -78,6 +81,8 @@ static class ControlFlow
                 if (code.Count >= limit || budget < 256) { exits[pc] = "budget"; break; }
                 if (Stopwatch.GetTimestamp() >= until) { exits[pc] = "timeout"; break; }
                 if (overlap.Contains(pc)) { exits[pc] = "overlapping instruction"; break; }
+                if (visited != null && !visited.Contains(pc)) { exits[pc] = "not observed"; break; }
+                if (visited != null && visited[pc].Any(s => s.Modeled && s.Args == null)) { exits[pc] = "modeled return"; break; }
                 Instruction ins;
                 try { ins = image.Decode(pc, lift: lineCost != null); }
                 catch (Exception e) when (e is VmStop or InvalidOperationException) { exits[pc] = e.Message; break; }
@@ -93,6 +98,12 @@ static class ControlFlow
                 if (ins.IsReturn) break;
                 if (ins.Branch && !ins.IsCall)
                 {
+                    if (visited != null)
+                    {
+                        var targets = edges[pc] = visited[pc].Select(s => s.Next).Distinct().OrderByDescending(x => x == ins.Target).ToList();
+                        foreach (var target in targets) Queue(target);
+                        break;
+                    }
                     if (ins.Target.HasValue) Queue(ins.Target.Value);
                     else exits[pc] = "unresolved transfer";
                     if (ins.Conditional) Queue(next);
@@ -116,6 +127,7 @@ static class ControlFlow
                 if (ins.IsReturn) break;
                 if (ins.Branch && !ins.IsCall)
                 {
+                    if (edges.TryGetValue(ins.Address, out var observed)) { successors.AddRange(observed); break; }
                     if (ins.Target.HasValue) successors.Add(ins.Target.Value);
                     if (ins.Conditional) successors.Add(pc);
                     break;
@@ -124,7 +136,10 @@ static class ControlFlow
             }
             blocks.Add(new(head, lines, successors));
         }
-        return new(start, end, code.Count, blocks, exits);
+        return new(start, end, code.Count, blocks, exits) {
+            Choices = edges.Where(x => x.Value.Count == 1 && code[x.Key].Conditional).ToDictionary(x => x.Key, x => x.Value[0]),
+            Evidence = visited == null ? null : new { scope = "observed instructions only", commits = profile!.Steps.Count }
+        };
     }
 
     public static Slice Recover(Image image, JsonObject p, Jmap? ue, CancellationToken ct)

@@ -55,7 +55,7 @@ try{
  const va=(await call('ue_type',{handle:jmap,type})).functionVa;
  const seed=await call('ssa',{handle,va,jmap,semantic:true});
  const via=seed.result.semantic.evidence.find(x=>x.kind==='resultTransfer').via;
- const create=modules=>call('frame_create',{handle,va,ssa:seed.handle,modules,
+ const create=modules=>call('frame_create',{handle,va,ssa:seed.handle,modules,observe:true,
    args:['0','0x300000','0x301000'],regions:[{address:'0x300000',size:8192}],
    inputs:[{address:'0x300020',size:8,value:'0'},...Array.from({length:10},(_,i)=>({
      address:hex(0x301000+i*8),size:8,value:'0'}))]});
@@ -134,6 +134,11 @@ try{
    const log=await events(fork.handle);
    const transitions=log.filter(x=>x.kind==='module');
    assert.equal(transitions[0].address,exp.va);
+   const thunk=await call('decompile_function',{handle,va:transitions[0].va,trace:fork.handle,observed_only:true});
+   const jump=thunk.result.optimization.transfers.find(x=>x.site===transitions[0].va);
+   assert.equal(jump.target,exp.va);
+   assert.ok(jump.slot);
+   await release(thunk.handle);
    assert.equal(transitions[0].module.symbol,'memmove');
    const site=await call('disassemble',{handle,va:observed.call.site,limit:1});
    assert.equal(transitions[1].address,hex(Number(observed.call.site)+site.result.rows[0].length));

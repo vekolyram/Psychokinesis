@@ -190,7 +190,7 @@ try{
  assert.equal((await ssa(copy,{limit:1})).rows.next,1);
  await assert.rejects(ssa(copy,{trace:jmap}),/snapshot or frame/);
  // Only provide output storage. The source is the original on-disk .data.
- const {handle:frame}=await call('frame_create',{handle,va:native,args:['0x301000'],
+ const {handle:frame}=await call('frame_create',{handle,va:native,observe:true,args:['0x301000'],
    regions:[{address:'0x301000',size:4096}],
    inputs:Array.from({length:10},(_,i)=>({address:'0x'+(0x301000+i*8).toString(16),size:8,value:'0'}))});
  const run=await call('run',{handle:frame,max_steps:8000,timeout_ms:2500});
@@ -198,6 +198,17 @@ try{
  assert.equal(run.truncated,false);
  const {handle:trace}=await call('snapshot_create',{handle:frame});
  await call('unload',{handle:frame});
+ const pathView=await slice('decompile_function',{va:copy,trace,observed_only:true,limit:320});
+ assert.equal(pathView.optimization.inherited.RDX,source);
+ assert.equal(pathView.optimization.inherited.RCX,'0x301000');
+ assert.ok(pathView.optimization.evaluated>0);
+ assert.ok(pathView.instructions<full.count);
+ assert.equal(pathView.lineVa.length,pathView.code.split('\n').length);
+ const caller=await slice('decompile_function',{va:native,trace,observed_only:true});
+ const copyTransfer=caller.optimization.transfers.find(t=>t.target===copy);
+ assert.equal(copyTransfer.registers[1],source);
+ assert.equal(copyTransfer.rax,'0x301000');
+ await assert.rejects(slice('decompile_function',{va:entry,trace,observed_only:true}),/not observed/);
  const observed=await ssa(copy,{trace});
  checkSSA(observed);
  assert.ok(observed.trace.sites.length>0);

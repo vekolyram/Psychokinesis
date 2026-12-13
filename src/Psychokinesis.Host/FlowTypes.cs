@@ -13,11 +13,12 @@ interface IPseudocodeProvider
 
 sealed partial class Jmap : IPseudocodeProvider
 {
-    public ReflectedMethod? FunctionAt(ulong va)
+    public ReflectedMethod? FunctionAt(ulong va) => FunctionAt(va,null);
+    ReflectedMethod? FunctionAt(ulong va, string? path)
     {
         var names = Names(va);
-        if (names.Count != 1) return null;
-        var name = names[0];
+        if (path == null ? names.Count != 1 : !names.Contains(path)) return null;
+        var name = path ?? names[0];
         using var doc = Read(name);
         var o = doc.RootElement;
         var flags = Str(o, "function_flags");

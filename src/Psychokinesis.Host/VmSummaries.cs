@@ -63,6 +63,7 @@ sealed partial class Vm
             var result = Get("RCX", 64);
             state.Log(new("summary", state.Pc, 0, t.Model.Name, t.Dest, null, result, null, "", fact));
             state.Registers["RAX"] = result;
+            state.Profile?.Summary(state, t.Next, t.Pop);
             if (t.Pop)
             {
                 var sp = Get("RSP", 64);

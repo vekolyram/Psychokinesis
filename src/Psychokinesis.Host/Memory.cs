@@ -55,6 +55,7 @@ sealed class State
     public const ulong Stack = 0x7fff00000000, Sentinel = 0xfffffffffffffff0;
     public ulong Pc { get; set; }
     public ulong Entry { get; set; }
+    public ExecutionProfile? Profile { get; set; }
     public ulong? Caller { get; set; }
     public Dictionary<ulong, string> Bindings { get; set; } = [];
     public Dictionary<string, string> InputTypes { get; set; } = [];
@@ -85,6 +86,7 @@ sealed class State
     {
         foreach (var page in Pages.Values) page.Shared = true;
         var copy = (State)MemberwiseClone();
+        copy.Profile = Profile?.Fork();
         copy.Registers = new(Registers);
         copy.Bindings = new(Bindings);
         copy.InputTypes = new(InputTypes);

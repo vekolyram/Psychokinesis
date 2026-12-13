@@ -15,23 +15,33 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     PointerFlow.Projection? semantic;
     Dictionary<ulong, CallFact> observations = [];
     Dictionary<ulong, ModuleTransfer> imports = [];
+    Readable? readable;
     int loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback;
 
     public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct, State? trace = null)
     {
         var start = p.A("va", image.Entry);
         var extent = image.FunctionRange(start);
-        var original = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
-        var graph = ControlFlow.Specialize(original, trace);
+        bool only = p.B("observed_only");
+        if (p["ue_method"] != null && p["wrapper"] == null) throw new VmStop("ue_method requires wrapper");
+        if (only && (trace?.Profile is not { Full:false } || trace.Depth != 0 || trace.Truncated || trace.Events.Any(e => e.Kind == "skipped")))
+            throw new VmStop("Need a complete observe trace without assumptions or skipped writes");
+        var original = ControlFlow.Discover(image, p, ct, ceiling: extent?.End, profile: only ? trace!.Profile : null);
+        var graph = only ? original : ControlFlow.Specialize(original, trace);
         var view = new Decompiler(graph, ue, ct)
         {
             observations = Summaries.Observations(trace),
             imports = GuestSpace.Observations(trace)
         };
+        if (p.B("readable") || only || p["wrapper"] != null)
+        {
+            var signature = p["wrapper"] == null ? null : (ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
+            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ct);
+        }
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
         if (p.B("semantic"))
         {
-            view.semantic = PointerFlow.Project(image,ue,p,original,ct);
+            view.semantic = PointerFlow.Project(image,ue,p,only ? ControlFlow.Discover(image,p,ct,ceiling:extent?.End) : original,ct);
             if(view.semantic is {} hint)
                 foreach(var (site,role) in hint.Roles) view.notes![Address(site)]=role;
         }
@@ -225,7 +235,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
                 if (test != null)
                 {
                     producer = k;
-                    cond = test;
+                    cond = readable?.Conditions.GetValueOrDefault(last.Address) ?? test;
                     // An intervening mov may overwrite a tested register or
                     // memory. Capture the predicate where the flags were set.
                     if (k != end - 1)
@@ -260,6 +270,12 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
                 continue;
             }
             var view = views[ix];
+            if (readable != null && readable.Lines.TryGetValue(ins.Address,out var rewritten) &&
+                !observations.ContainsKey(ins.Address) && !imports.ContainsKey(ins.Address))
+            {
+                if (rewritten.Length != 0) Line(ins.Address,depth,rewritten);
+                continue;
+            }
             if (ix + 1 < end && ix + 1 != producer && view.Op is ("CMP" or "TEST"))
             {
                 var consumer = views[ix + 1];
@@ -279,14 +295,32 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             if (text.Length != 0) Line(ins.Address, depth, text);
         }
         ulong pc = last.Address;
-        if (last.IsReturn) Line(pc, depth, "return;");
+        if (last.IsReturn) Line(pc, depth, readable?.Lines.GetValueOrDefault(pc) ?? "return;");
         else if (graph.Choices.TryGetValue(pc, out var observed))
-            Line(pc, depth, Go(observed) + " /* VM trace only */");
+        {
+            if (readable != null && observed > b.Start && incoming.GetValueOrDefault(observed) == 1 && blocks.TryGetValue(observed,out var successor))
+            {
+                nested.Add(observed);
+                Body(successor,depth);
+            }
+            else Line(pc, depth, Go(observed) + " /* VM trace only */");
+        }
         else if (arm) return;
         else if (loop)
         {
             Line(pc, --depth, $"}} while ({cond});");
             Line(pc, depth, Go(pc + last.Length));
+        }
+        else if (readable != null && cond != null && b.Next.Count == 2 && b.Next.All(x => x > b.Start && incoming[x] == 1 && blocks.ContainsKey(x)) &&
+            blocks[b.Next[1]].Body[^1].IsReturn && (cond.Contains(" != ") || cond.Contains(" == ")) && !cond.Contains("unsigned(") && !cond.Contains("signed("))
+        {
+            var inverse = cond.Contains(" != ") ? cond.Replace(" != "," == ") : cond.Replace(" == "," != ");
+            nested.Add(b.Next[1]);
+            nested.Add(b.Next[0]);
+            Line(pc, depth, $"if ({inverse}) {{");
+            Body(blocks[b.Next[1]],depth+1);
+            Line(pc,depth,"}");
+            Body(blocks[b.Next[0]],depth);
         }
         else if (cond != null && Arms(b, out var yes, out var no))
         {
@@ -302,6 +336,8 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         }
         else if (cond != null)
             Line(pc, depth, $"if ({cond}) {Go(last.Target!.Value)} else {Go(pc + last.Length)}");
+        else if (readable != null && branch && last.Indirect && b.Next.Count != 0)
+            Line(pc,depth,"observed_jump(" + string.Join(", ",b.Next.Select(Hex)) + ");");
         else if (branch && !last.Target.HasValue)
         {
             fallback++;
@@ -337,17 +373,20 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         foreach (var b in graph.Blocks)
         {
             if (nested.Contains(b.Start)) continue;
+            if (b.Start==graph.Entry && graph.Evidence != null && readable != null) Line(b.Start,0,"// VM path only");
             if (b.Start==graph.Entry && semantic!=null) Line(b.Start,0,"// "+semantic.Name);
-            Line(b.Start, 0, Label(b.Start) + ":");
+            if (b.Start == graph.Entry && readable?.Signature is {} signature) Line(b.Start,0,signature.Header + " {");
+            if (readable == null || b.Start != graph.Entry || incoming.ContainsKey(b.Start)) Line(b.Start, 0, Label(b.Start) + ":");
             Body(b, 1);
         }
+        if (readable?.Signature != null && blocks.Count != 0) Line(graph.Entry,0,"}");
         var result = Element(new
         {
             entry = Hex(graph.Entry), runtimeEnd = extent.HasValue ? Hex(extent.Value.End) : null,
             endExclusive = Hex(graph.End), instructions = graph.Count, blocks = blocks.Count,
             symbols = ue?.Names(graph.Entry).Take(4),
             calls = callImage == null ? null : Calls(callImage, extent?.Start),
-            trace = graph.Evidence,
+            trace = graph.Evidence, optimization = readable?.Report,
             semantic,
             code = string.Join('\n', lines), lineVa,
             features = new { loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },

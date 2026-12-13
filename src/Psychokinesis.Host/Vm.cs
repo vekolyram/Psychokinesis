@@ -34,7 +34,12 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
         state.Pending = null;
         state.Stop = "Ready";
     }
-    public Word Load(ulong address, int bits) => Mem.Read(address, bits);
+    public Word Load(ulong address, int bits)
+    {
+        var value = Mem.Read(address, bits);
+        if (state.Profile != null) state.Profile.Load = new(address, bits, value.Concrete ? value.Value : null);
+        return value;
+    }
     public void Store(ulong addr, Word value)
     {
         Mem.Validate(addr, value.Bits);
@@ -149,6 +154,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
                 if (state.Ir == 0)
                 {
                     state.Before.Clear();
+                    if (state.Profile != null) state.Profile.Load = null;
                     state.InstructionVersion = state.Version;
                     state.EventStart = state.Events.Count;
                     state.DepthStart = state.Depth;
@@ -162,6 +168,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
                     if (ins.Conditional && !state.Truncated && state.Events.Count > state.EventStart &&
                         state.Events[^1] is { Kind: "branch" } ev && ev.Va == state.Pc && ev.Ir == state.Ir)
                         state.Events[^1] = ev with { Address = pc };
+                    state.Profile?.Commit(state, ins, pc);
                     state.Completed++;
                     if (state.Space != null && pc - owner.Base >= owner.Size && pc != State.Sentinel)
                     {

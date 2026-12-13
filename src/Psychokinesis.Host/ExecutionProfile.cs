@@ -1,0 +1,46 @@
+using Psychokinesis.Engine;
+
+// Observations belong to one snapshot lineage. No guest pages or IR objects are retained.
+sealed class ExecutionProfile
+{
+    public record Read(ulong Address, int Bits, ulong? Value);
+    public record Step(ulong Site, ulong Next, Read? Load, ulong?[]? Args, ulong? Result = null, string? Written = null, ulong? Data = null, bool Modeled = false);
+    public List<Step> Steps { get; set; } = [];
+    public record Activation(int Index, ulong Resume);
+    public List<Activation> Stack { get; set; } = [];
+    public Read? Load { get; set; }
+    public bool Full { get; set; }
+    public ExecutionProfile Fork() => new() { Steps = [.. Steps], Stack = [.. Stack], Load = Load, Full = Full };
+    static ulong? Value(State s, string reg) => s.Registers.GetValueOrDefault(reg) is { Concrete: true } w ? w.Value : null;
+    static ulong?[] Args(State s) => [Value(s, "RCX"), Value(s, "RDX"), Value(s, "R8"), Value(s, "R9")];
+    bool CanAdd() => !(Full |= Steps.Count >= 8192);
+    void Return(State s, ulong pc)
+    {
+        if (Stack.Count == 0) return;
+        var top = Stack[^1];
+        if (top.Resume != pc) { Stack.Clear(); return; }
+        Steps[top.Index] = Steps[top.Index] with { Result = Value(s, "RAX") };
+        Stack.RemoveAt(Stack.Count - 1);
+    }
+    public void Commit(State s, Instruction ins, ulong pc)
+    {
+        if (!CanAdd()) return;
+        if (ins.IsCall) Stack.Add(new(Steps.Count, ins.Address + ins.Length));
+        string? written = null;
+        if (!ins.Branch && !ins.IsCall)
+            foreach (var reg in s.Before.Keys)
+                if (reg.StartsWith('R') && reg is not ("RIP" or "RSP") && Value(s, reg).HasValue)
+                {
+                    if (written != null) { written = null; break; }
+                    written = reg;
+                }
+        Steps.Add(new(ins.Address, pc, Load, ins.IsCall ? Args(s) : null, Written: written, Data: written == null ? null : Value(s, written)));
+        if (ins.IsReturn) Return(s, pc);
+    }
+    public void Summary(State s, ulong next, bool pop)
+    {
+        if (!CanAdd()) return;
+        Steps.Add(new(s.Pc, next, null, pop ? null : Args(s), Value(s, "RAX"), Modeled: true));
+        if (pop) Return(s, next);
+    }
+}
