@@ -264,6 +264,40 @@ type Instruction(ins:IInstruction, translate:unit -> Stmt[]) =
     elif lines.Count=0 then ins.Disasm()
     else String.Join("; ",lines)
   member _.Error = snd lifted.Value
+  // Summarize *external* inputs and outputs of one machine instruction.
+  // LowUIR already normalizes partial writes (e.g. AL -> RAX).
+  member _.Effects() =
+    let reads = Collections.Generic.HashSet<string>()
+    let writes = Collections.Generic.HashSet<string>()
+    let mutable opaque = false
+    let read name = if not (writes.Contains name) then reads.Add name |> ignore
+    let write name = writes.Add name |> ignore
+    let rec visit expr =
+      match expr with
+      | Expr.Var(_,_,name,_) -> read name
+      | Expr.Load(_,_,a,_) -> read "MEM"; visit a
+      | Expr.BinOp(_,_,a,b,_) | Expr.RelOp(_,a,b,_) -> visit a; visit b
+      | Expr.UnOp(_,a,_) | Expr.Extract(a,_,_,_) | Expr.Cast(_,_,a,_) -> visit a
+      | Expr.Ite(c,a,b,_) -> visit c; visit a; visit b
+      | Expr.Num _ | Expr.TempVar _ | Expr.PCVar _ | Expr.Undefined _ -> ()
+      | _ -> opaque <- true
+    let ir = fst lifted.Value
+    for st in ir do
+      match st with
+      | Stmt.Put(Expr.Var(_,_,name,_),v,_) -> visit v; write name
+      | Stmt.Put(Expr.TempVar _,v,_) -> visit v
+      | Stmt.Store(_,addr,x,_) -> read "MEM"; visit addr; visit x; write "MEM"
+      | Stmt.InterJmp(t,_,_) -> visit t
+      | Stmt.InterCJmp(c,a,b,_) -> visit c; visit a; visit b
+      | Stmt.ISMark _ | Stmt.IEMark _ -> ()
+      | _ -> opaque <- true
+    if ins.IsCall then
+      // Model the caller-visible Win64 effects, not just the push of RIP.
+      writes.Remove "RSP" |> ignore
+      for name in ["RCX";"RDX";"R8";"R9";"MEM"] do reads.Add name |> ignore
+      for name in ["RAX";"RCX";"RDX";"R8";"R9";"R10";"R11";"CF";"OF";"SF";"ZF";"AF";"PF";"MEM"] do write name
+    if ins.IsRET then read "RAX"; read "MEM"
+    struct (Seq.toArray reads,Seq.toArray writes,opaque || ir.Length=0)
   member _.Line(i:int) = PrettyPrinter.ToString ((fst lifted.Value)[i])
   // A negative IR cursor commits the current instruction and transfers to VA.
   member _.Step(i:int,s:IState) =

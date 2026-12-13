@@ -12,15 +12,23 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     readonly HashSet<ulong> nested = [];
     readonly List<string> lines = [], lineVa = [];
     Dictionary<ulong,string>? notes;
+    PointerFlow.Projection? semantic;
     int loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback;
 
-    public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct)
+    public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct, State? trace = null)
     {
         var start = p.A("va", image.Entry);
         var extent = image.FunctionRange(start);
-        var graph = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
+        var original = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
+        var graph = ControlFlow.Specialize(original, trace);
         var view = new Decompiler(graph, ue, ct);
-        if (p["arg_types"] != null) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
+        if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
+        if (p.B("semantic"))
+        {
+            view.semantic = PointerFlow.Project(image,ue,p,original,ct);
+            if(view.semantic is {} hint)
+                foreach(var (site,role) in hint.Roles) view.notes![Address(site)]=role;
+        }
         return view.Emit(extent, p.B("calls") ? image : null);
     }
 
@@ -192,7 +200,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         int end = b.Body.Count - (branch ? 1 : 0);
         string? cond = null, capture = null;
         int producer = -1;
-        if (last.Conditional && last.Target.HasValue)
+        if (last.Conditional && last.Target.HasValue && !graph.Choices.ContainsKey(last.Address))
         {
             string op = views[^1].Op;
             for (int k = end - 1; k >= 0; k--)
@@ -258,6 +266,8 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         }
         ulong pc = last.Address;
         if (last.IsReturn) Line(pc, depth, "return;");
+        else if (graph.Choices.TryGetValue(pc, out var observed))
+            Line(pc, depth, Go(observed) + " /* VM trace only */");
         else if (arm) return;
         else if (loop)
         {
@@ -313,6 +323,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         foreach (var b in graph.Blocks)
         {
             if (nested.Contains(b.Start)) continue;
+            if (b.Start==graph.Entry && semantic!=null) Line(b.Start,0,"// "+semantic.Name);
             Line(b.Start, 0, Label(b.Start) + ":");
             Body(b, 1);
         }
@@ -322,6 +333,8 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             endExclusive = Hex(graph.End), instructions = graph.Count, blocks = blocks.Count,
             symbols = ue?.Names(graph.Entry).Take(4),
             calls = callImage == null ? null : Calls(callImage, extent?.Start),
+            trace = graph.Evidence,
+            semantic,
             code = string.Join('\n', lines), lineVa,
             features = new { loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },
             complete = graph.Exits.Count == 0,

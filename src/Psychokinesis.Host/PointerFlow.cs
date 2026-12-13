@@ -5,7 +5,7 @@ using static Wire;
 
 // Bounded, context-sensitive propagation of Win64 pointer origins. A value
 // survives a CFG join only if every incoming path agrees on its definition.
-sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, CancellationToken ct)
+sealed partial class PointerFlow(Image image, Jmap? ue, JsonObject options, CancellationToken ct)
 {
     static readonly string[] Args = ["rcx", "rdx", "r8", "r9"];
     static readonly string[] Volatile = ["rax", "rcx", "rdx", "r8", "r9", "r10", "r11"];
@@ -27,6 +27,9 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
         public readonly int Depth = depth;
         public readonly List<object> Events = [];
         public readonly List<Node> Children = [];
+        public readonly List<Edge> Calls = [];
+        public readonly List<Access> Accesses = [];
+        public Value?[] Arguments = [];
         public readonly Dictionary<ulong, string> Notes = [];
         public Value? Returned;
         public int Instructions;
@@ -47,14 +50,16 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
         if (Stopwatch.GetTimestamp() >= until) throw new VmStop("FlowTimeout");
     }
 
-    Value?[] Inputs()
+    Value?[] Inputs(ulong entry)
     {
+        var contract = provider?.FunctionAt(entry);
         var types = options["arg_types"]?.AsArray();
         if (types?.Count > 4) throw new VmStop("At most four Win64 register arguments");
         var result = new Value?[4];
         for (int i = 0; i < 4; i++)
         {
             string? t = types != null && i < types.Count ? types[i]?.GetValue<string>() : null;
+            if (types == null && i == 0 && contract is { IsStatic: false }) t = contract.Owner;
             if (string.IsNullOrEmpty(t)) t = null;
             if (t != null && ue?.IsRecord(t) != true) throw new VmStop("arg_types requires a jmap and full class or struct paths");
             result[i] = new Value($"arg{i}", 0, t);
@@ -68,7 +73,10 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
         if (!fields.TryGetValue(type, out var all)) fields[type] = all = ue.Fields(type).ToArray();
         var matches = all.Where(f => f.Offset == ptr.Offset && f.Mask == 0 && f.Count == 1 &&
             (bytes == 0 || f.Size == bytes)).Take(2).ToArray();
-        return matches.Length == 1 ? matches[0] : null;
+        if(matches.Length!=0)return matches.Length==1?matches[0]:null;
+        var parts=all.Where(f=>ptr.Offset>=f.Offset && ptr.Offset-f.Offset<f.Size)
+            .Select(f=>provider!.ContainerField(f,ptr.Offset,bytes)).OfType<Field>().Take(2).ToArray();
+        return parts.Length==1?parts[0]:null;
     }
 
     Node? Analyze(ulong va, int depth, Value?[] args)
@@ -79,7 +87,7 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
         if (memo.TryGetValue(key, out var found)) return found;
         if (memo.Count >= maxNodes) { capped = true; return null; }
         active.Add(va);
-        var node = memo[key] = new Node(va, depth);
+        var node = memo[key] = new Node(va, depth) { Arguments=args };
         if (!graphs.TryGetValue(va, out var graph))
         {
             var query = new JsonObject
@@ -137,6 +145,7 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
                     if (emit)
                     {
                         if (child != null) node.Children.Add(child);
+                        node.Calls.Add(new(pc, ins.Target, passed, child));
                         var inputs = Args.Select((reg, i) => (reg, value: passed[i]?.Show())).Where(x => x.value != null)
                             .ToDictionary(x => x.reg, x => x.value);
                         node.Events.Add(new
@@ -164,10 +173,12 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
                 for (int k = 0; emit && k < ops.Length; k++)
                 {
                     if (AddressOf(ops[k]) is not Value ptr) continue;
+                    if (v.Op is "MOV" or "MOVZX" or "MOVSX" or "MOVSXD")
+                        node.Accesses.Add(new(pc,ptr,k==0,ops[k].Bits/8));
                     var field = FieldAt(ptr, v.Op == "LEA" ? 0 : ops[k].Bits / 8);
                     if (field != null)
                     {
-                        var note = $"{field.Owner}.{field.Name} ({field.Type})";
+                        var note = provider!.Member(field);
                         node.Notes[pc] = note;
                         node.Events.Add(new { site, kind = "field", address = ptr.Show(), field, operation = v.Op });
                     }
@@ -233,6 +244,13 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
                     else if (v.Op == "LEA") result = AddressOf(src);
                     else if (v.Op is "ADD" or "SUB" && src.Kind == "imm")
                         result = Get(destReg)?.Shift(v.Op == "ADD" ? src.Displacement : -src.Displacement);
+                    else if ((probing || binding?.Load==pc) && v.Op=="MOV" && src.Kind=="mem" &&
+                        destReg=="rdx" && src.Bits==64 && AddressOf(src) is Value stack && stack.Root.StartsWith("sp@"))
+                    {
+                        if(binding?.Load==pc && binding.Slot==stack)
+                            result=new Value(StackLoad(pc),0,binding.Param.Type[..^1]);
+                        else if(probing) result=new Value(StackLoad(pc));
+                    }
                     else if (v.Op == "MOV" && src.Kind == "mem" && FieldAt(AddressOf(src), 8) is Field f &&
                         f.Type.StartsWith('/') && f.Type.EndsWith('*') && ue!.IsRecord(f.Type[..^1]))
                         result = new Value($"load@{site}", 0, f.Type[..^1]);
@@ -268,14 +286,15 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
     {
         var flow = new PointerFlow(image, ue, p, ct);
         flow.graphs.Add(graph.Entry, graph);
-        return flow.Analyze(graph.Entry, 0, flow.Inputs())!.Notes;
+        return flow.Analyze(graph.Entry, 0, flow.Inputs(graph.Entry))!.Notes;
     }
 
     public Slice Trace(int cursor, int limit)
     {
         int depth = options.N("depth", 1, 4, 0);
         var entry = options.A("va", image.Entry);
-        var root = Analyze(entry, depth, Inputs())!;
+        var root = AnalyzeRoot(entry,depth);
+        var hints = Infer(root);
         var seen = new HashSet<Node>();
         var queue = new Queue<Node>();
         queue.Enqueue(root);
@@ -289,6 +308,7 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
                 fn,
                 depth = depth - n.Depth,
                 kind = "function",
+                registerTypes = TypesAt(n.Arguments),
                 instructions = n.Instructions,
                 returns = n.Returned?.Show(),
                 gaps = n.Gaps,
@@ -301,6 +321,7 @@ sealed class PointerFlow(Image image, Jmap? ue, JsonObject options, Cancellation
         {
             entry = Hex(entry),
             contexts = seen.Count,
+            hints,
             capped,
             argTypes = options["arg_types"],
             scope = "Win64 register origins only. Register contents do not imply argument count.",

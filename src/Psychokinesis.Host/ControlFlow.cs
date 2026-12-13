@@ -7,7 +7,47 @@ using static Wire;
 static class ControlFlow
 {
     internal record Block(ulong Start, List<Instruction> Body, List<ulong> Next);
-    internal record Graph(ulong Entry, ulong End, int Count, List<Block> Blocks, Dictionary<ulong, string> Exits);
+    internal record Graph(ulong Entry, ulong End, int Count, List<Block> Blocks, Dictionary<ulong, string> Exits)
+    {
+        public Dictionary<ulong,ulong> Choices { get; init; } = [];
+        public object? Evidence { get; init; }
+    }
+
+    // Specialization is valid for the observed path only. Never cache it.
+    internal static Graph Specialize(Graph g, State? state)
+    {
+        if (state == null) return g;
+        if (state.Truncated || state.Depth != 0) throw new VmStop("Need a non-truncated trace without assumptions");
+        var bySite = state.Events.Where(e => e.Kind == "branch" && e.Address != 0)
+            .GroupBy(e => e.Va).ToDictionary(x => x.Key,x => x.ToArray());
+        var blocks = g.Blocks.ToDictionary(b => b.Start);
+        var seen = new HashSet<ulong>();
+        var choices = new Dictionary<ulong,ulong>();
+        var todo = new Queue<ulong>();
+        todo.Enqueue(g.Entry);
+        while (todo.TryDequeue(out var va))
+        {
+            if (!seen.Add(va) || !blocks.TryGetValue(va,out var b)) continue;
+            var tail = b.Body[^1];
+            if (b.Next.Count == 2 && tail.Conditional && bySite.TryGetValue(tail.Address,out var events) &&
+                events.All(e=>e.Value?.Concrete == true && e.Address == events[0].Address) &&
+                b.Next.Contains(events[0].Address) && b.Next[0]!=b.Next[1])
+            {
+                ulong chosen = events[0].Address;
+                choices[tail.Address] = chosen;
+                blocks[va] = b = b with { Next = [chosen] };
+            }
+            foreach (var next in b.Next) todo.Enqueue(next);
+        }
+        var kept = g.Blocks.Where(b=>seen.Contains(b.Start)).Select(b=>blocks[b.Start]).ToList();
+        var exits = g.Exits.Where(e=>seen.Contains(e.Key) || kept.Any(b=>b.Body[^1].Address==e.Key)).ToDictionary();
+        return new(g.Entry,g.End,kept.Sum(b=>b.Body.Count),kept,exits)
+        {
+            Choices = choices,
+            Evidence = new { scope="observed path only", state.Stop, removedBlocks=g.Blocks.Count-kept.Count,
+                sites=choices.Select(c=>new {va=Wire.Hex(c.Key), successor=Wire.Hex(c.Value)}) }
+        };
+    }
 
     internal static Graph Discover(Image image, JsonObject p, CancellationToken ct,
         Func<Instruction,int>? lineCost = null, ulong? ceiling = null)

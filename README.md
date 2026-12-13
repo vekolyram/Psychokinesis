@@ -35,6 +35,7 @@ dotnet src/Psychokinesis.Host/bin/Release/net10.0/Psychokinesis.Host.dll
 | disassemble | 按机器指令长度前进。ir=true 展开 LowUIR。irFrom、irEnd 是本次切片内的半开区间。 |
 | decompile | 默认到基本块结束，linear=true 线性继续。寄存器级伪代码会折叠临时量和常规标志更新，精确语义以 IR 为准。 |
 | decompile_function | 按可达控制流生成函数伪代码。返回逐行地址、条件、简单循环、调用和未覆盖出口。 |
+| ssa | 按需生成 LowUIR 寄存器和内存的定义、使用与 φ 节点，可按 VM 快照裁剪。 |
 | cfg | 从入口递归跟随界内的直接分支，返回基本块、伪代码、后继、未解析或越界出口。调用显示在原块，不进入被调函数。 |
 | xref | 在给定 VA 与 length 内建立双向索引。省略 target 查看直接跳转、调用、静态内存引用和未解析转移。指定 target 查看该范围内的入引用。 |
 | slice_read / unload | 单独读取或释放分析切片。unload 不关闭映像。 |
@@ -66,7 +67,17 @@ xref 每次最多扫描 64 KiB，从调用方给定的指令边界开始。相�
 - `ue_layout` 使用 jmap 句柄和完整 `type` 路径，返回继承链、成员相对根对象的字节偏移、位掩码、固定数组长度、越界标记和函数参数角色。默认展开一层内嵌结构体，最多四层。不会展开对象指针和容器元素。用 `offset` 反查层级，按 `fields.next` 继续翻页。非二次幂的对齐值只记录在 rawAlignment 中。
 - 函数视图会按 [Windows x64 链式展开信息](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64#chained-unwind-info-structures) 合并连续片段。仅当后续记录的父记录与已接纳的完整三元组相符时合并，单次最多 32 段。非连续片段仍按越界出口报告。
 
-本地卡牌目录回归使用实际 PE 和匹配的 jmap。运行 `node tests/card-flow.mjs "路径/程序.exe" "路径/反射.jmap"`。可追加输出目录参数，启用下方的 Ghidra 后端并导出原文和布局。请使用独立目录，同名报告会被覆盖。
+### SSA、UE 类型与执行轨迹
+
+普通反编译仍按指令解码。显式调用 `ssa` 才为该函数生成 LowUIR 定义和使用关系。`instructions` 默认 192，最多 512 条。按 `rows.next` 传入 `cursor` 翻页。`.in` 是函数入口值，φ 的 `incoming` 按前驱块起点索引。所有内存共用一个 MEM 版本链，调用按 Win64 约定保守处理，无法归纳的指令用 opaque 标记并作为屏障。跨页引用需要在同一份图上解析。
+
+`ue-jmap` 通过 `IPseudocodeProvider` 提供唯一绑定的反射函数、字段名和容器解释。`function_flow` 会给出每个上下文的 `registerTypes` 和依据 `hints`。省略 `arg_types` 时可从实例方法推断 this。单个 UObject 值参数要求两条解析路径传入相同栈槽，汇合后重新装入 RDX 并保留 this。显式提供参数类型会关闭这两项自动推断。
+
+`decompile_function` 和 `ssa` 接受 `semantic:true` 与映像对应的 `jmap`，默认检查两层直接调用。16 字节 TArray 可标出 Data、Num、Max。80 字节 TMap/TSet 按返回槽、临时对象转移、复制方向和布局访问交叉检查。对符合模式的无参静态 getter，`semantic.code` 展示返回值摘要，省略包装、清理和分配细节。其余情况可查看 `semantic.evidence` 和低层视图。Ghidra 输出保持独立。
+
+`trace` 接受同一映像的帧或快照句柄。仅对已提交、条件具体、所有观测后继一致的分支保留单边，拒绝截断或使用人工分支假设的轨迹。结果中的 `trace.sites` 列出实际裁剪点。这只代表该次观测，未命中的分支和静态类型依据仍来自原图。省略句柄即可重建完整静态视图。各分析返回独立切片，可用 `unload` 释放。
+
+本地卡牌目录回归使用实际 PE 和匹配的 jmap。运行 `node tests/card-flow.mjs "路径/程序.exe" "路径/反射.jmap"`。可追加输出目录参数，启用下方的 Ghidra 后端并导出原文、布局、SSA 和空表复制与自复制两条 VM 路径。请使用独立目录，同名报告会被覆盖。
 
 ## 按需使用 Ghidra
 

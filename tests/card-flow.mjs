@@ -74,10 +74,18 @@ try{
  const addon=owner+':AddStaticCard',add=await method(addon);
  const par=(await layout(addon)).fields.items.find(x=>x.path==='card');
  assert.equal(par.type,base+'*');
- const addGraph=await flow(add,1,{arg_types:[owner]});
+ const addGraph=await flow(add);
  const writer=addGraph.events.items.find(r=>r.detail?.kind==='static'&&r.detail.address===source);
  assert.ok(writer);
- const arg_types=[owner,base];
+ const writerTypes=addGraph.events.items.find(x=>x.kind==='function'&&x.fn===writer.fn).registerTypes;
+ assert.equal(writerTypes.rcx,owner+'*');
+ assert.equal(writerTypes.rdx,par.type);
+ assert.ok(detail(addGraph,writer.fn,'field').some(x=>x.field.name==='Name'&&x.field.type==='FName'));
+ const arg_types=[writerTypes.rcx,writerTypes.rdx].map(t=>t.slice(0,-1));
+ const addWrapper=await slice('decompile_function',{va:add,semantic:true});
+ assert.ok(addWrapper.semantic.evidence.some(x=>x.kind==='objectArgument'&&x.name==='card'));
+ assert.ok(addWrapper.code.includes('BaseCardObject* card'));
+ save('AddStaticCard.wrapper.txt',addWrapper.code);
  const typed=await flow(writer.fn,0,{arg_types});
  const field=detail(typed,writer.fn,'field').find(x=>x.field.name==='Name');
  assert.equal(field.field.type,'FName');
@@ -113,7 +121,7 @@ try{
  const subsystemLayout=await layout(subsystem);
  assert.ok(subsystemLayout.chain.includes('/Script/Engine.GameInstanceSubsystem'));
  const report={entry,native,copy,source,first,copyCall,other,
-   add:{entry:add,native:writer.fn,argumentTypeSource:'Manual Win64 native binding using the reflected instance method and card parameter',arg_types,field},
+   add:{entry:add,native:writer.fn,argumentTypeSource:addGraph.hints.evidence,arg_types,field},
    text:{entry:textEntry,native:lookup.fn,subCall,lookup},
    note:'Static evidence only. The text lookup is a separate comparison. No link from GetAllStaticCards to this subsystem is assumed.'};
  save('evidence.json',report);
@@ -131,6 +139,91 @@ try{
  ].join('\n')).join('\n\n'));
  save('AddStaticCard.annotated.txt',annotated.code);
  save('GetAllStaticCards.light.txt',(await slice('decompile_function',{va:entry})).code);
+ const projected=await slice('decompile_function',{va:entry,semantic:true});
+ const {semantic}=projected;
+ assert.equal(semantic.container,'TMap');
+ assert.equal(semantic.source,source);
+ assert.ok(semantic.code.includes('FunctionLibrary::GetAllStaticCards()'));
+ assert.equal(semantic.evidence.find(e=>e.kind==='containerCopy').target,copy);
+ assert.equal((await slice('decompile_function',{va:entry,depth:0,semantic:true})).semantic.code,null);
+ const types=va=>root.events.items.find(x=>x.fn===va&&x.kind==='function').registerTypes;
+ assert.equal(types(entry).r8,value.type+'*');
+ assert.equal(types(native).rcx,types(entry).r8);
+ assert.equal(types(copy).rdx,types(copy).rcx);
+ assert.equal(types(copy).rdx,types(entry).r8);
+ save('GetAllStaticCards.ue.cpp',semantic.code);
+ save('GetAllStaticCards.semantic.json',projected);
+ const asset='/Script/kards.KardsAssetManager',preload=await method(asset+':PreloadCardData');
+ const pre=await flow(preload,1,{instructions:400});
+ const array=pre.events.items.find(x=>x.detail?.field?.name==='AssetsAlreadyLoaded.Num');
+ assert.ok(array);
+ const ownerType=pre.events.items.find(x=>x.kind==='function'&&x.fn===array.fn).registerTypes.rcx;
+ assert.equal(ownerType,asset+'*');
+ const preBody=await slice('decompile_function',{va:array.fn,arg_types:[ownerType.slice(0,-1)],limit:400});
+ for(const part of ['Data','Num','Max'])assert.ok(preBody.code.includes('AssetsAlreadyLoaded.'+part));
+ save('PreloadCardData.flow.json',pre);
+ save('PreloadCardData.annotated.txt',preBody.code);
+ const initial=await call('image_read',{handle,va:source,length:value.size});
+ assert.equal(initial.partial,false);
+ assert.equal(Buffer.from(initial.hex,'hex').readUInt32LE(8),0);
+ save('table-image.json',initial);
+ assert.equal((await call('summary',{handle})).lifts,0);
+ const ssa=(va,extra={})=>slice('ssa',{va,limit:512,...extra});
+ const checkSSA=data=>{
+   assert.ok(data.complete);
+   assert.equal(data.rows.next,null);
+   const defs=new Set(),uses=new Set();
+   for(const i of data.rows.items){
+     for(const d of i.defs??[i.def]){assert.ok(!defs.has(d),d);defs.add(d)}
+     for(const u of i.uses??Object.values(i.incoming))uses.add(u);
+   }
+   for(const u of uses)assert.ok(u.endsWith('.in')||defs.has(u),u);
+   assert.equal(data.rows.items.length,data.count+data.phiCount);
+ };
+ const wrapper=await ssa(entry,{semantic:true});
+ checkSSA(wrapper);
+ assert.ok(wrapper.rows.items.some(i=>i.note?.includes('TMap<')));
+ save('GetAllStaticCards.ssa.json',wrapper);
+ const full=await ssa(copy);
+ checkSSA(full);
+ assert.ok(full.rows.items.some(i=>i.def?.startsWith('MEM.phi_')));
+ assert.equal((await ssa(copy,{limit:1})).rows.next,1);
+ await assert.rejects(ssa(copy,{trace:jmap}),/snapshot or frame/);
+ // Only provide output storage. The source is the original on-disk .data.
+ const {handle:frame}=await call('frame_create',{handle,va:native,args:['0x301000'],
+   regions:[{address:'0x301000',size:4096}],
+   inputs:Array.from({length:10},(_,i)=>({address:'0x'+(0x301000+i*8).toString(16),size:8,value:'0'}))});
+ const run=await call('run',{handle:frame,max_steps:8000,timeout_ms:2500});
+ assert.equal(run.stop,'Returned');
+ assert.equal(run.truncated,false);
+ const {handle:trace}=await call('snapshot_create',{handle:frame});
+ await call('unload',{handle:frame});
+ const observed=await ssa(copy,{trace});
+ checkSSA(observed);
+ assert.ok(observed.trace.sites.length>0);
+ assert.ok(observed.count<full.count);
+ const specialized=await slice('decompile_function',{va:copy,trace});
+ assert.ok(specialized.code.includes('VM trace only'));
+ assert.deepEqual(specialized.trace,observed.trace);
+ assert.equal(specialized.instructions,observed.count);
+ assert.deepEqual(await ssa(copy),full);
+ await call('unload',{handle:trace});
+ const alias=(await call('frame_create',{handle,va:copy,args:[source,source]})).handle;
+ assert.equal((await call('run',{handle:alias,max_steps:1000})).stop,'Returned');
+ const self=await ssa(copy,{trace:alias});
+ checkSSA(self);
+ assert.equal(self.trace.sites[0].va,observed.trace.sites[0].va);
+ assert.notEqual(self.trace.sites[0].successor,observed.trace.sites[0].successor);
+ await call('unload',{handle:alias});
+ save('Map_copy.self.ssa.json',self);
+ save('Map_copy.ssa.json',full);
+ save('Map_copy.vm.ssa.json',observed);
+ save('Map_copy.vm.txt',specialized.code);
+ save('Map_copy.static.txt',body.code);
+ save('vm-check.json',{native,source,copy,stop:run.stop,steps:run.steps,instructions:run.instructions,
+   staticCount:full.count,staticPhi:full.phiCount,observedCount:observed.count,observedPhi:observed.phiCount,
+   evidence:observed.trace});
+ console.log('PASS UE projection, array, SSA, VM specialization',full.count,full.phiCount,'->',observed.count,observed.phiCount);
  if(out){
    const g=await call('ghidra_open',{handle});
    for(const [name,va] of Object.entries({GetAllStaticCards_wrapper:entry,GetAllStaticCards_native:native,
@@ -144,7 +237,6 @@ try{
    fs.mkdirSync(out,{recursive:true});
    for(const [name,data] of Object.entries(output)) fs.writeFileSync(join(out,name),data);
  }
- assert.equal((await call('summary',{handle})).lifts,0);
  await call('unload',{handle:jmap});
  assert.equal((await call('image_close',{handle})).closed,true);
  console.log('PASS catalog flow, UE layout, fields, aliases, limits and subsystem',entry,native,copy,source,lookup.fn);

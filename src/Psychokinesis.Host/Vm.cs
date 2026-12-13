@@ -127,6 +127,11 @@ sealed class Vm(Image image, State state, Func<int> pages) : IState
                 state.Steps++;
                 if (ir < 0)
                 {
+                    // Record the committed machine successor, not the truth
+                    // value of an ITE that may invert the machine test.
+                    if (ins.Conditional && !state.Truncated && state.Events.Count > state.EventStart &&
+                        state.Events[^1] is { Kind: "branch" } ev && ev.Va == state.Pc && ev.Ir == state.Ir)
+                        state.Events[^1] = ev with { Address = pc };
                     state.Completed++;
                     state.Before.Clear();
                     foreach (var k in state.Registers.Keys)

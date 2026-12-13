@@ -174,6 +174,13 @@ sealed class Session(string root) : IDisposable
         var image = Get<Image>(imgId);
         State Mutable() => Get<State>(id);
         State View() => Any(resource.Data) ?? throw new VmStop("Expected snapshot or frame");
+        State? TraceState()
+        {
+            if(p["trace"]==null)return null;
+            var other=Find(p.S("trace"));
+            if(other.ImageId!=imgId)throw new VmStop("Different image");
+            return Any(other.Data) ?? throw new VmStop("Expected snapshot or frame");
+        }
         Vm Machine() => new(image, Mutable(), Pages);
         Jmap Plugin()
         {
@@ -213,7 +220,8 @@ sealed class Session(string root) : IDisposable
                 p["va"] = Hex(image.Address(new(old.Offset)).Value);
                 p["length"] = old.Length;
                 goto case "disassemble";
-            case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct));
+            case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct, TraceState()));
+            case "ssa": return SliceResult(Ssa.Render(image,p,p["jmap"]!=null?Plugin():null,TraceState(),ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "function_flow": return SliceResult(new PointerFlow(image, p["jmap"] != null ? Plugin() : null, p, ct).Trace(cursor,limit));
             case "ue_layout": return Plugin().Layout(p, cursor, limit, ct);
