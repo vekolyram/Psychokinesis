@@ -54,6 +54,9 @@ static class Ssa
                 inputSizes["R8"] = field.Size;
             }
         }
+        if(p.B("lower"))
+            return new("ssa",Element(new{entry=Hex(entry),inputTypes,inputSizes,semantic,lowered=true,complete=g.Exits.Count==0,trace=g.Evidence,
+                rows=Page(OutOfSsa.Rows(g,analysis,ct),p.N("cursor",0,int.MaxValue,0),p.N("limit",64,512))}));
         // Dynamic types stay in this view. Only static inputTypes/inputSizes
         // are eligible for seeding a new frame.
         var calls = Summaries.Observations(trace);

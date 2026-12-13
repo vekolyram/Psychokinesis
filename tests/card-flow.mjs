@@ -211,7 +211,28 @@ try{
  assert.ok(helper.complete && helper.code.includes('self->customName1'));
  assert.ok(helper.code.includes('destroy_elements(') && helper.optimization.coalesced.length>0);
  assert.ok(helper.code.includes('release_if_nonnull('));
- console.log('PASS instance slots, scoped delegate, caller types, phi and cleanup');
+ const delegate=await slice('decompile_function',{va:expanded.calls.direct.find(x=>x.sites.includes(expanded.expanded[0])).target,caller:moveVa,wrapper:moveWrapper});
+ for(const [fn,stride] of [[helper,16],[delegate,1]]){
+   assert.equal(fn.features.induction[0].stride,stride);
+   assert.ok(fn.code.includes('for (; cursor_'));
+   assert.equal(fn.lineVa.length,fn.code.split('\n').length);
+   assert.ok(fn.optimization.webs.some(w=>w.livePoints>0 && w.definitions>=2));
+   assert.ok(fn.optimization.objectsOnStack.some(o=>o.releases.some(r=>r.starts.length)));
+   const labels=new Set([...fn.code.matchAll(/^(L_\w+):/gm)].map(m=>m[1]));
+   for(const [,label] of fn.code.matchAll(/goto (L_\w+);/g))assert.ok(labels.has(label),label);
+   const low=await slice('ssa',{va:fn.entry,lower:true,limit:512});
+   assert.ok(low.lowered && low.complete && low.rows.items.every(r=>r.op!=='phi'));
+   assert.ok(low.rows.items.some(r=>r.defs?.length));
+   for(const edge of low.rows.items.filter(r=>r.op==='parallel')){
+     assert.equal(new Set(edge.copies.map(c=>c.dest)).size,edge.copies.length);
+     assert.ok(edge.copies.every(c=>c.dest!==c.source));
+   }
+ }
+ assert.ok(helper.code.includes('TArray<FString>') && helper.code.includes('break;'));
+ assert.ok(delegate.optimization.objectsOnStack.some(o=>o.constructors.length && o.cleanup.length));
+ assert.ok(delegate.optimization.raii.some(r=>helper.optimization.raii.some(h=>h.target===r.target && h.kind==='release_storage')));
+ assert.ok(delegate.code.includes('FString::init(') && delegate.code.includes('value_ecx_'));
+ console.log('PASS instance slots, scoped delegate, SSA webs, induction, object lifetimes and RAII reuse');
  const ssa=(va,extra={})=>slice('ssa',{va,limit:512,...extra});
  const checkSSA=data=>{
    assert.ok(data.complete);

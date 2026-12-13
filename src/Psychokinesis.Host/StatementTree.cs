@@ -7,6 +7,7 @@ sealed class StatementTree
     record Loop(ulong Site, List<Stmt> Body) : Stmt(Site)
     {
         public Hir? Test;
+        public string? Update;
         public ulong Tail;
     }
     record Branch(ulong Site, Hir Test, string Yes, string No) : Stmt(Site);
@@ -39,12 +40,13 @@ sealed class StatementTree
         Current.Add(node);
         parents.Push(node.Body);
     }
-    public void EndLoop(ulong pc, string test)
+    public void EndLoop(ulong pc, string test,string? update=null)
     {
         End();
         var node = (Loop)Current[^1];
         node.Test = new Hir.Atom(test, 1);
         node.Tail = pc;
+        node.Update=update;
     }
     public void Add(ulong pc, string text)
     {
@@ -80,6 +82,12 @@ sealed class StatementTree
             {
                 if (body[i] is If branch) { Simplify(branch.Yes); Simplify(branch.No); }
                 if (body[i] is Loop loop) Simplify(loop.Body);
+                if(i+1<body.Count && body[i] is Jump j && body[i+1] is Raw target && target.Text==j.Destination+":")
+                {body.RemoveAt(i--);continue;}
+                if(body[i] is If {Yes:[Assign move,Raw free],No:[]} guarded &&
+                   move.Target.Emit()=="rcx" && guarded.Condition.Emit()==$"!({move.Value.Emit()} == 0)" &&
+                   free.Text.StartsWith("release_storage(rcx); /* inferred:"))
+                    body[i]=free with {Text=free.Text.Replace("release_storage(rcx)",$"release_if_nonnull({move.Value.Emit()})")};
                 if(body[i] is If {Yes:[Raw cleanup],No:[]} guard &&
                    guard.Condition.Emit()=="!(rcx == 0)" &&
                    cleanup.Text.StartsWith("release_storage(rcx); /* inferred:"))
@@ -109,9 +117,9 @@ sealed class StatementTree
                         line(pc, depth, "}");
                         break;
                     case Loop l:
-                        line(pc, depth, "do {");
+                        line(pc, depth, l.Update==null?"do {":$"for (; {l.Test!.Emit()}; {l.Update}) {{");
                         Visit(l.Body, depth + 1);
-                        line(l.Tail, depth, $"}} while ({l.Test!.Emit()});");
+                        line(l.Tail, depth, l.Update==null?$"}} while ({l.Test!.Emit()});":"}");
                         break;
                     case Return r: line(pc, depth, r.Result == null ? "return;" : "return " + r.Result.Emit() + ";"); break;
                     case Assign a: line(pc, depth, a.Target.Emit() + " = " + a.Value.Emit() + ";"); break;

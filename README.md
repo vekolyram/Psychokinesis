@@ -228,3 +228,19 @@ index 选择 RCX、RDX、R8、R9 中的一个标量（从 0 开始）。从已�
 ### 实例虚表与调用上下文
 
 用 ue_vslot 按类查询实例槽。decompile_function 支持 caller 配合 wrapper 从调用点推断参数，也可在短调用方显式开启 inline_delegate 展开匿名委托。见[实测与判定边界](VTABLE.md)。
+
+### SSA 解构、对象生命周期和循环
+
+调用 ssa 时设 lower 为 true，可以分页检查解构结果。uses 和 defs 是合并后的变量，op 保留原指令供核对。活跃性从后继反向传播，φ 输入只沿对应前驱边读取。无干涉的 φ 输入和完整 64 位 MOV 可共享变量。剩余 parallel 行只在指定的 from → block 边执行，同一行内先读完所有 source，再写 dest。默认仍返回原始 SSA。
+
+decompile_function 的 readable 模式自动尝试以下恢复。可在同一个映像和 jmap 句柄上依次调用，输出用完后 unload 各自的切片。
+
+~~~json
+{"name":"decompile_function","arguments":{"handle":"IMAGE","jmap":"JMAP","va":"0x144b01a00","caller":"0x144af7290","wrapper":"0x144a9bac0","readable":true,"limit":512}}
+{"name":"decompile_function","arguments":{"handle":"IMAGE","jmap":"JMAP","va":"0x144b17ff0","caller":"0x144af7290","wrapper":"0x144a9bac0","readable":true,"limit":512}}
+~~~
+
+- optimization.webs 记录伪代码中合并的通用寄存器变量。部分寄存器写入、隐式操作数、无法确定的调用破坏仍可能保留机器寄存器。
+- optimization.objectsOnStack 汇总候选 16 字节 UE 对象、地址传递、构造与释放点。releases.starts 是沿 CFG 到达该处的可能构造或首次传址点。地址逃逸时保守保留到返回。NumMax 表示对 Num 和 Max 的一次合并访问。
+- optimization.raii 记录每个候选摘要的证据地址。每个映像最多保存 512 个目标，冲突标记为 ambiguous。先分析含元素清理循环的函数可以给后续函数提供释放函数的语义。直接单独分析第二个函数时可能少一些清理标注。关闭映像即释放摘要，摘要不修改 VM 执行行为。
+- features.induction 记录循环头、回边、带符号步长和块数。只旋转初始比较、界限、回边与 SSA 归纳变量相符的单入口循环，内层分支需能化为前向无环区域。遇到不确定的退出边保留 goto。

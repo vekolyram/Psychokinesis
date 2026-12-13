@@ -5,7 +5,7 @@ using Block = ControlFlow.Block;
 
 // Register names are x64 aliases. Keep side effects in instruction order. In
 // particular, do not move a memory read across a store, call or a join.
-sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
+sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
 {
     readonly Dictionary<ulong, Block> blocks = graph.Blocks.ToDictionary(b => b.Start);
     readonly Dictionary<ulong, int> incoming = graph.Blocks.SelectMany(b => b.Next).CountBy(x => x).ToDictionary();
@@ -105,6 +105,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     void Line(ulong pc,int depth,string text)=>tree.Add(pc,text);
     void Print(ulong pc, int depth, string text)
     {
+        if(readable!=null)text=readable.Rename(pc,text);
         if(expansions.TryGetValue(pc,out var expansion) && text.StartsWith("sub_"))
         {
             var child=expansion.Data;
@@ -319,7 +320,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             }
             cond ??= $"condition_{op}(flags)";
         }
-        bool loop = cond != null && last.Target == b.Start;
+        bool loop = !arm && cond != null && last.Target == b.Start;
         if (loop)
         {
             loops++;
@@ -329,6 +330,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         {
             ct.ThrowIfCancellationRequested();
             var ins = b.Body[ix];
+            if(ins.Address==hiddenUpdate)continue;
             if (ix == producer)
             {
                 if (capture != null) Line(ins.Address, depth, capture);
@@ -371,7 +373,8 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             }
             else Line(pc, depth, Go(observed) + " /* VM trace only */");
         }
-        else if (arm) return;
+        else if (arm) {armCondition=cond;return;}
+        else if(cond!=null && !loop && TryInduction(b,depth))return;
         else if (loop)
         {
             tree.EndLoop(pc,cond!); depth--;
@@ -527,7 +530,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             expanded=expansions.Keys.Select(Hex),trace = graph.Evidence, optimization = readable?.Report,
             semantic,
             code = string.Join('\n', lines), lineVa,
-            features = new { loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },
+            features = new { induction, loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },
             complete = graph.Exits.Count == 0,
             exits = graph.Exits.Select(x => new { va = Hex(x.Key), reason = x.Value })
         });

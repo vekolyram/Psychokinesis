@@ -88,12 +88,15 @@ sealed partial class Readable
     {
         get
         {
+            foreach(var local in registerLocals)yield return local;
             foreach(var name in boolLocals)yield return "bool "+name+";";
             foreach (var (va, name) in objects.Addresses)
                 yield return $"/* VM object: {objects.Types[va]} {name[1..]} @ {Hex(va)} */";
+            foreach(var declaration in aggregateDeclarations)yield return declaration;
             foreach (var declaration in a.Stack!.Declarations(Lines))
             {
                 var slot = declaration.Split(' ')[1].TrimEnd(';');
+                if(aggregated.Contains(slot))continue;
                 yield return inferred.TryGetValue(slot, out var type) ? $"{type} {slot}; /* inferred */" : declaration;
             }
         }
@@ -118,7 +121,7 @@ sealed partial class Readable
         forwarded,
         memory = a.Stack!.Report(a, steps),
         regions = Regions.Report,
-        summaries,coalesced=boolLocals,
+        webs,objectsOnStack=stackObjects,raii=raiiFacts,summaries,coalesced=boolLocals,
         ancestry,
         inferred,
         inherited,
@@ -287,6 +290,8 @@ sealed partial class Readable
         Frame(graph);
         LowerJoins(graph);
         Cleanup(graph);
+        RecoverObjects(graph);
+        LowerRegisters(graph);
     }
     // Hide only paired Win64 saves/restores in a fixed stack frame. Keep the
     // allocation (the body can still refer to rsp) and reject dynamic frames.
@@ -321,6 +326,20 @@ sealed partial class Readable
             {
                 if (--j < 0 || block.Body[j].Native() is not { Plain: true, Op: "POP", Args: [var d] } || d.Text != reg) return;
                 hide.Add(block.Body[j].Address);
+            }
+            if(j>0 && block.Body[j-1].Native() is {Plain:true,Op:"MOV",Args:[{Text:"rsp"},{Text:"r11"}]})
+            {
+                ends.Add(block.Body[--j].Address);
+                var saved=saves.ToHashSet();
+                for(int t=0;t<saves.Count;t++)
+                {
+                    if(--j<0 || block.Body[j].Native() is not {Plain:true,Op:"MOV",Args:[var d,{BaseReg:"r11",Bits:64,Indexed:false} src]} ||
+                       !saved.Remove((d.Text,src.Displacement-pushes.Count*8)))return;
+                    hide.Add(block.Body[j].Address);
+                }
+                if(--j<0 || block.Body[j].Native() is not {Plain:true,Op:"LEA",Args:[{Text:"r11"},{BaseReg:"rsp",Indexed:false} offset]} || offset.Displacement!=size)return;
+                hide.Add(block.Body[j].Address);
+                continue;
             }
             if (--j < 0 || block.Body[j].Native() is not { Plain: true, Op: "ADD", Args: [{ Text: "rsp" }, { Kind: "imm" } n] } || n.Displacement != size) return;
             ends.Add(block.Body[j].Address);
@@ -455,10 +474,11 @@ sealed partial class Readable
                 if (leaf != null) summaries.Add(new { site = Hex(pc), target = Hex(va), leaf.Kind, leaf.Instructions, budget, cost = leaf.Value.Cost, expression = leaf.Value.Emit(), inlined = inline && leaf.Value.Cost <= budget });
             }
         }
-        if (i.Target is ulong ctor && actual.Count >= 2 && actual[0].StartsWith("&temp_") && actual[1].StartsWith("L\"") &&
+        if (i.Target is ulong ctor && actual.Count >= 2 && a.Stack!.Origins.ContainsKey(actual[0].TrimStart('&')) && actual[0].StartsWith('&') && actual[1].StartsWith("L\"") &&
             name.StartsWith("sub_") && summaries.Count < 32 && ObjectFacts.StringBuilder(image, ctor, token))
         {
             inferred[actual[0][1..]] = "FString";
+            image.RecordLifetime(ctor,"FString::init",pc);
             summaries.Add(new { site = Hex(pc), target = Hex(ctor), kind = "inferred UTF16 constructor", receiver = actual[0] });
             name = "FString::init";
         }

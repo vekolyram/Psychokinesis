@@ -65,6 +65,8 @@ sealed partial class Readable
                !body.Any(t=>t.Native() is {Op:"ADD",Args:[{Text:"rbx"},{Displacement:16}]}) ||
                !body.Any(t=>t.Native() is {Op:"MOV",Args:[{Text:"rcx"},{BaseReg:"rbx",Displacement:0}]}) ||
                !body.Any(t=>t.Native() is {Op:"SUB",Args:[{Text:"edi"},{Displacement:1}]}))continue;
+            image.RecordLifetime(target,"destroy_elements",i.Address);
+            image.RecordLifetime(release,"release_storage",inner[0].Address);
             summaries.Add(new{kind="element cleanup candidate",site=Hex(i.Address),stride=16,release=Hex(release)});
             lowered.Remove(i.Address);
             Lines[i.Address]=$"destroy_elements({actual[0]}, {actual[1]}); /* inferred: sub_{target:x}, stride 16 */";

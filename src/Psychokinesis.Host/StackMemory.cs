@@ -4,6 +4,8 @@ using Psychokinesis.Engine;
 // and overlapping widths. Calls and unknown stores define fresh slot versions.
 sealed class StackMemory
 {
+    public readonly Dictionary<ulong,long> Offsets=[];
+    public readonly Dictionary<string,long> Origins=[];
     readonly Dictionary<ulong, string> sites = [];
     readonly Dictionary<string, int> widths = [];
     readonly List<object> lifetimes = [];
@@ -42,7 +44,7 @@ sealed class StackMemory
         while (todo.TryDequeue(out var start))
         {
             long sp = offsets[start];
-            var b = blocks[start];
+            var b = blocks[start]; long? restored=null;
             foreach (var i in b.Body)
             {
                 var v = i.Native();
@@ -53,7 +55,10 @@ sealed class StackMemory
                     if (off is >= -65536 and <= 4096 && off != 0)
                         refs.Add((i.Address, off, v.Op == "LEA" ? 0 : m.Bits / 8, v.Op));
                 }
+                if(v is { Plain:true,Op:"LEA",Args:[{Text:"r11"},{BaseReg:"rsp",Indexed:false} ea] }) restored=sp+ea.Displacement;
+                else if(effects[i.Address].Writes.Contains("R11") || i.IsCall)restored=null;
                 if (i.IsCall || i.IsReturn) continue;
+                if(restored is long targetSp && v is {Plain:true,Op:"MOV",Args:[{Text:"rsp"},{Text:"r11"}]}) {sp=targetSp;continue;}
                 if (v.Op == "PUSH" && v.Width == 64) sp -= 8;
                 else if (v.Op == "POP" && v.Width == 64 && v.Args[0].Text != "rsp") sp += 8;
                 else if (v.Op is "SUB" or "ADD" && v.Args is [{ Text: "rsp" }, { Kind: "imm", Displacement: >= 0 and <= 65536 } n])
@@ -64,6 +69,7 @@ sealed class StackMemory
                 if (offsets.TryAdd(target, sp)) todo.Enqueue(target);
                 else if (offsets[target] != sp) return;
         }
+        foreach(var r in refs)Offsets[r.Pc]=r.Offset;
         foreach (var group in refs.GroupBy(r => r.Offset).Take(48))
         {
             var sizes = group.Select(r => r.Bytes).Where(n => n != 0).Distinct().ToArray();
@@ -75,7 +81,7 @@ sealed class StackMemory
             if (size == 0 && group.Any(r => blocks.Values.SelectMany(b => b.Body).First(i => i.Address == r.Pc).Native().Args[0].Text is "rbp" or "rsp")) continue;
             if (size == 0) name = "temp_" + Math.Abs(off).ToString("x") + (off > 0 ? "_in" : "");
             if (group.Any(x => x.Op == "LEA")) escapes.Add(name);
-            widths[name] = size * 8;
+            Origins[name]=off; widths[name] = size * 8;
             foreach (var r in group) sites[r.Pc] = name;
         }
         if (widths.Count == 0) return;
