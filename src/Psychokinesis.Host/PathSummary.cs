@@ -18,9 +18,19 @@ static class PathSummary
             Stop = "Returned",
             Profile = new()
             {
-                Steps = paths.SelectMany(s => s.Profile!.Steps).ToList()
+                Steps = Combine(paths)
             }
         };
+    }
+    static List<ExecutionProfile.Step> Combine(State[] paths)
+    {
+        List<ExecutionProfile.Step> result = [];
+        foreach (var s in paths)
+        {
+            int offset = result.Count;
+            foreach (var step in s.Profile!.Steps) result.Add(step.End == null ? step : step with { End = step.End + offset });
+        }
+        return result;
     }
     static string? Show(ulong? v) => v.HasValue ? Hex(v.Value) : null;
     // [call + 1, return + 1) includes nested activations, excludes the CALL push.

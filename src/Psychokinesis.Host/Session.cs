@@ -269,6 +269,14 @@ sealed class Session(string root) : IDisposable
                 p["va"] = Hex(image.Address(new(old.Offset)).Value);
                 p["length"] = old.Length;
                 goto case "disassemble";
+            case "vm_explore":
+            {
+                var created=new List<string>();
+                try{return Explore.Run(image,View(),p,Pages,s=>{
+                    string key=Add(imgId,new Snapshot(s));created.Add(key);return key;
+                },ct);}
+                catch{foreach(var key in created)resources.Remove(key);throw;}
+            }
             case "vm_paths":
             {
                 var states=Paths();

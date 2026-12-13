@@ -76,12 +76,33 @@ sealed class Readable
         else tree.Store(pc, node.Destination, node.Value);
     }
     public readonly Regions Regions;
-    public IEnumerable<string> Locals => a.Stack!.Declarations(Lines);
+    readonly ObjectFacts objects;
+    readonly Dictionary<string, string> inferred = [];
+    readonly Dictionary<ulong, int> frequency;
+    readonly CancellationToken token;
+    readonly HashSet<ulong> simpleResults = [];
+    readonly Dictionary<string, int> realUses = [];
+    readonly List<object> ancestry = [];
+    readonly ExecutionProfile? observedProfile;
+    public IEnumerable<string> Locals
+    {
+        get
+        {
+            foreach (var (va, name) in objects.Addresses)
+                yield return $"/* VM object: {objects.Types[va]} {name[1..]} @ {Hex(va)} */";
+            foreach (var declaration in a.Stack!.Declarations(Lines))
+            {
+                var slot = declaration.Split(' ')[1].TrimEnd(';');
+                yield return inferred.TryGetValue(slot, out var type) ? $"{type} {slot}; /* inferred */" : declaration;
+            }
+        }
+    }
     readonly Dictionary<string, Hir> stored = [];
     int forwarded;
     readonly Jmap? ue;
     readonly bool inline;
     readonly int inlineCost;
+    readonly bool fullStatic;
     public readonly Dictionary<ulong, string> Folds = [];
     public readonly Dictionary<ulong, string> Predicates = [];
     readonly List<object> summaries = [];
@@ -97,6 +118,8 @@ sealed class Readable
         memory = a.Stack!.Report(a, steps),
         regions = Regions.Report,
         summaries,
+        ancestry,
+        inferred,
         inherited,
         transfers,
         scope = specialize ? "observed only" : "static with optional trace hints"
@@ -150,12 +173,17 @@ sealed class Readable
             y = arg.Enum?.GetValueOrDefault(right.Displacement) ?? y;
         return op switch { "JZ" or "JE" => $"{x} == {y}", "JNZ" or "JNE" => $"{x} != {y}", _ => null };
     }
-    public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, Jmap? plugin, bool inlineSmall, int cost, CancellationToken ct)
+    public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, Jmap? plugin, bool inlineSmall, int cost, ObjectFacts facts, CancellationToken ct)
     {
         this.image = image;
         ue = plugin;
         inline = inlineSmall;
+        objects = facts;
+        observedProfile = only ? profile : null;
+        token = ct;
         inlineCost = cost;
+        fullStatic=!only && graph.Evidence==null && graph.Exits.Count==0;
+        frequency = graph.Blocks.SelectMany(b => b.Body).Where(i => i.IsCall && i.Target.HasValue).CountBy(i => i.Target!.Value).ToDictionary();
         Regions = new(graph, ct);
         if (signature != null) image.Remember(graph.Entry, signature.Name);
         modeled = modeledSites;
@@ -178,15 +206,20 @@ sealed class Readable
                     if (Same(callers.Select(s => s.Args![n])) is ulong x)
                     {
                         inherited[Abi[n]] = Hex(x);
-                        expr.TryAdd(Abi[n] + ".in", Number(x));
+                        expr.TryAdd(Abi[n] + ".in", objects.Resolve(x, Number(x)));
                     }
         }
         // Synthetic RAX liveness on calls and RET is not evidence of a
         // consumed C++ result. Keep raw RAX visible at the ABI boundary.
         var abiOnly = code.Where(i => i.IsReturn || i.IsCall && !i.Indirect)
-            .Select(i => Id(i.Address, "RAX")).CountBy(id => id);
+            .Select(i => Id(i.Address, "RAX")).CountBy(id => id).ToDictionary();
         foreach (var (id, count) in abiOnly)
             if (uses.GetValueOrDefault(id) == count) returnOnly.Add(id);
+        foreach (var call in code.Where(i => i.IsCall))
+        {
+            var id = Def(call.Address, "RAX");
+            realUses[id] = uses.GetValueOrDefault(id) - abiOnly.GetValueOrDefault(id);
+        }
         if (graph.Exits.Count == 0) Eliminate(code);
         foreach (var b in graph.Blocks)
         {
@@ -218,6 +251,12 @@ sealed class Readable
                 Lines[site] = "";
                 folded++;
             }
+        foreach (var site in simpleResults)
+        {
+            var id = Def(site, "RAX");
+            if (substituted.Count(x => x.Id == id) != realUses[id] || !lowered.TryGetValue(site, out var item) || item.Destination == null) continue;
+            lowered[site] = (item.Value is Hir.Call { Name: "FString::init" } ? null : "auto result_" + site.ToString("x"), item.Value);
+        }
         Frame(graph);
     }
     // Hide only paired Win64 saves/restores in a fixed stack frame. Keep the
@@ -231,6 +270,7 @@ sealed class Readable
         var hide = new HashSet<ulong>();
         static bool Saved(string r) => r is "rbx" or "rbp" or "rsi" or "rdi" or "r12" or "r13" or "r14" or "r15";
         int k = 0;
+        while (k < entry.Count && entry[k].Native() is { Plain: true, Op: "MOV", Args: [{ BaseReg: "rsp", Indexed: false, Displacement: >= 8 and <= 32 }, { Kind: "reg" } arg] } && Abi.Contains(Reg(arg.Text))) k++;
         while (k < entry.Count && entry[k].Native() is { Plain: true, Op: "MOV", Args: [{ Kind: "mem", BaseReg: "rsp", Indexed: false, Bits: 64, Displacement: >= 8 and <= 32 } slot, { Kind: "reg" } src] } && Saved(src.Text))
         {
             saves.Add((src.Text, slot.Displacement));
@@ -334,6 +374,8 @@ sealed class Readable
                 foreach (var s in samples.Where(s => !s.Modeled && s.Load is { Bits: 64 } r && r.Value == s.Next))
                     image.RecordSlot(pc, mem.Displacement / 8, args.GetValueOrDefault(Id(pc, "rcx"))?.Type, s.Load!.Address, s.Next);
             methodHint = image.MethodHint(args.GetValueOrDefault(Id(pc, "rcx"))?.Type, mem.Displacement / 8, target);
+            if (observedProfile != null && ancestry.Count < 16)
+                ancestry.Add(new { site = Hex(pc), chain = observedProfile.Upstream(pc, 4) });
             candidate = $"vslot({expr.GetValueOrDefault(Id(pc, "rcx"), "rcx")}, {mem.Displacement / 8})";
         }
         var result = Same(samples.Select(s => s.Result));
@@ -359,12 +401,13 @@ sealed class Readable
         for (int k = 0; k < count; k++)
         {
             var id = Id(pc, Abi[k]);
-            if (specialize && values[k] is ulong n) { actual.Add(Number(n)); Folds[pc] = "call inputs"; }
+            if (specialize && values[k] is ulong n) { actual.Add(objects.Resolve(n, Number(n))); Folds[pc] = "call inputs"; }
             else if (expr.TryGetValue(id, out var arg)) { actual.Add(arg); if (!i.Indirect) substituted.Add((pc, id)); }
             else if (defs.TryGetValue(id, out var def) && !def.IsCall) actual.Add(Abi[k].ToLowerInvariant());
             else if (id.EndsWith(".in", StringComparison.Ordinal)) actual.Add(Abi[k].ToLowerInvariant());
             else break;
         }
+        var budget = inlineCost != 0 ? inlineCost : i.Target is ulong direct && frequency.GetValueOrDefault(direct) == 1 && fullStatic ? 20 : 10;
         Hir.Summary? leaf = null;
         if (i.Target is ulong va)
         {
@@ -374,16 +417,40 @@ sealed class Readable
             {
                 try { leaf = Hir.Leaf(image, va, actual.FirstOrDefault() ?? "rcx"); }
                 catch (Exception e) when (e is VmStop or InvalidOperationException or OverflowException) { }
-                if (leaf != null) summaries.Add(new { site = Hex(pc), target = Hex(va), leaf.Kind, leaf.Instructions, cost = leaf.Value.Cost, expression = leaf.Value.Emit(), inlined = inline && leaf.Value.Cost <= inlineCost });
+                if (leaf != null) summaries.Add(new { site = Hex(pc), target = Hex(va), leaf.Kind, leaf.Instructions, budget, cost = leaf.Value.Cost, expression = leaf.Value.Emit(), inlined = inline && leaf.Value.Cost <= budget });
             }
+        }
+        if (i.Target is ulong ctor && actual.Count >= 2 && actual[0].StartsWith("&temp_") && actual[1].StartsWith("L\"") &&
+            name.StartsWith("sub_") && summaries.Count < 32 && ObjectFacts.StringBuilder(image, ctor, token))
+        {
+            inferred[actual[0][1..]] = "FString";
+            summaries.Add(new { site = Hex(pc), target = Hex(ctor), kind = "inferred UTF16 constructor", receiver = actual[0] });
+            name = "FString::init";
         }
         actual.Add("...");
         var output = Def(pc, "RAX");
         var local = $"result_{pc:x}";
         bool consumed = uses.ContainsKey(output) && !returnOnly.Contains(output);
         if (consumed && specialize && result.HasValue) Folds[pc] = Folds.GetValueOrDefault(pc, "") + " RAX=" + Number(result.Value);
-        if (consumed) expr[output] = specialize && result.HasValue ? Number(result.Value) : local;
-        if (inline && leaf != null && leaf.Value.Cost <= inlineCost)
+        if (consumed) expr[output] = specialize && result.HasValue ? objects.Resolve(result.Value, Number(result.Value)) : local;
+        if (name == "FString::init" && consumed && !specialize && realUses[output] == 1)
+        {
+            expr[output] = actual[0];
+            lowered[pc] = ("rax", new Hir.Call(name, actual.Select(x => (Hir)new Hir.Atom(x)).ToArray()));
+            simpleResults.Add(pc);
+            Lines[pc] = $"{name}({string.Join(", ", actual)});";
+            return;
+        }
+        if (objects.CopySite == pc && actual.Count >= 2 && actual[0] == "&resultBuffer" && actual[1].StartsWith("&global_"))
+        {
+            Lines[pc] = $"resultBuffer = {actual[1][1..]}; /* copy via {name} */";
+            Folds[pc] = "returned destination";
+            return;
+        }
+        if (consumed && !i.Indirect && !specialize && realUses[output] > 0)
+            simpleResults.Add(pc);
+
+        if (inline && leaf != null && leaf.Value.Cost <= budget)
         {
             lowered[pc] = (consumed ? $"rax = {local}" : "rax", leaf.Value);
             Lines[pc] = (consumed ? $"rax = {local} = " : "rax = ") + leaf.Value.Emit() + ";";
@@ -426,7 +493,7 @@ sealed class Readable
             if (v.Op == "XOR" && v.Args is [_, var other] && dest.Text == other.Text) expr[Def(pc, register)] = "0";
             else if (specialize && Same(steps![pc].Select(s => s.Written == register ? s.Data : null)) is ulong number)
             {
-                expr[Def(pc, register)] = Number(number);
+                expr[Def(pc, register)] = objects.Resolve(number, Number(number));
                 Folds[pc] = register + "=" + Number(number);
                 evaluated++;
             }
@@ -444,7 +511,11 @@ sealed class Readable
             var next = Same(steps![branch.Address].Select(s => (ulong?)s.Next));
             if (next.HasValue) Predicates[branch.Address] = predicate + " is " + (next == branch.Target ? "true" : "false") + "; ";
         }
-        if (k + 1 < body.Count && Test(i, body[k + 1].Native().Op) is { } test) Conditions[body[k + 1].Address] = test;
+        if (k + 1 < body.Count && Test(i, body[k + 1].Native().Op) is { } test)
+        {
+            Conditions[body[k + 1].Address] = test;
+            if (v.Args is [{ Kind: "reg" } reg, var other] && (other.Kind == "imm" || other.Text == reg.Text) && defs.GetValueOrDefault(Id(pc, reg.Text))?.IsCall == true) substituted.Add((pc, Id(pc, reg.Text)));
+        }
         if (k + 3 < body.Count && v is { Op: "XOR", Args: [{ Text: "eax" }, { Text: "eax" }] } &&
             body[k + 2].Native() is { Plain: true, Op: "SETZ" or "SETNZ" or "SETE" or "SETNE", Args: [{ Text: "al" }] } set &&
             !a.Uses[body[k + 1].Address].Contains(Def(pc, "RAX")) && Test(body[k + 1], "J" + set.Op[3..]) is string pred && body[k + 3].Native() is { Plain: true, Op: "MOV", Args: [{ Kind: "mem", Bits: 32 } store, { Text: "eax" }] } &&
@@ -474,6 +545,9 @@ sealed class Readable
         if (dst.Kind == "mem" && !dst.Indexed && src.Kind == "imm" && expr.ContainsKey(Id(pc, dst.BaseReg)))
             substituted.Add((pc, Id(pc, dst.BaseReg)));
         var stackSlot = a.Stack?.At(pc);
+        if (stackSlot != null && dst.BaseReg == "rsp" && src.Kind == "reg" && args.TryGetValue(Id(pc, src.Text), out var param) &&
+           !param.Pointer && param.Size * 8 == dst.Bits && !param.Type.EndsWith('*') && !param.Type.Contains("::"))
+            inferred.TryAdd(stackSlot, param.Type);
         if (stackSlot != null && dst.BaseReg == "rsp" && src.Kind == "imm" && dst.Bits is 32 or 64 && src.Displacement >= 0)
             stored[Def(pc, stackSlot)] = new Hir.Atom(rhs, dst.Bits);
         if (stackSlot != null && src.BaseReg == "rsp" && dst.Kind == "reg" && dst.Bits is 32 or 64)
@@ -500,7 +574,7 @@ sealed class Readable
         }
         if (specialize && src.Kind == "mem" && Same(steps![pc].Select(s => s.Load?.Bits == dst.Bits ? s.Load.Value : null)) is ulong value)
         {
-            expr[idOut] = Number(value);
+            expr[idOut] = objects.Resolve(value, Number(value));
             rhs = $"{rhs} /* VM fold: load = {Number(value)} */";
             evaluated++;
         }

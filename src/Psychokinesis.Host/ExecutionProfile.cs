@@ -3,6 +3,27 @@ using Psychokinesis.Engine;
 // Observations belong to one snapshot lineage. No guest pages or IR objects are retained.
 sealed class ExecutionProfile
 {
+    // Follow committed call intervals; never guess a caller by adjacency.
+    public object[] Upstream(ulong site, int depth)
+    {
+        var stack = new Stack<Step>();
+        List<object> paths = [];
+        for (int i = 0; i < Steps.Count && paths.Count < 8; i++)
+        {
+            while (stack.Count > 0 && stack.Peek().End <= i) stack.Pop();
+            var s = Steps[i];
+            if (s.Site == site)
+                paths.Add(stack.Take(depth).Select(x => new
+                {
+                    site = Wire.Hex(x.Site),
+                    callee = Wire.Hex(x.Next),
+                    receiver = x.Args?[0] is ulong a ? Wire.Hex(a) : null,
+                    sameReceiver = x.Args?[0] != null && x.Args[0] == s.Args?[0]
+                }).ToArray());
+            if (s.Args != null && s.End > i) stack.Push(s);
+        }
+        return paths.ToArray();
+    }
     public record Access(int Step, ulong Address, int Bits, bool Write, ulong? Value);
     public List<Access> Accesses { get; set; } = [];
     public ulong[]? Inputs { get; set; }

@@ -73,6 +73,22 @@ sealed class StatementTree
             _ => false
         });
         if (!NeedsSp(root)) root.RemoveAll(s => s is Assign a && a.Target.Emit() == "auto rsp");
+        // Fold a terminal SETcc into its bool return, after frame cleanup.
+        void Simplify(List<Stmt> body)
+        {
+            for (int i = 0; i < body.Count; i++)
+            {
+                if (body[i] is If branch) { Simplify(branch.Yes); Simplify(branch.No); }
+                if (body[i] is Loop loop) Simplify(loop.Body);
+                if (i + 1 >= body.Count || body[i] is not Assign a || a.Target.Emit() != "al" ||
+                   body[i + 1] is not Return r || r.Result?.Emit() != "al != 0") continue;
+                var value = a.Value.Emit();
+                if (!value.EndsWith(" ? 1 : 0")) continue;
+                body[i] = new Return(r.Pc, new Hir.Atom(value[..^8], 1));
+                body.RemoveAt(i + 1);
+            }
+        }
+        Simplify(root);
         void Visit(List<Stmt> body, int depth)
         {
             foreach (var s in body)

@@ -213,4 +213,14 @@ bench 对比 24 个小归档的恢复与查询，另外测量局部分析和空�
 1. 在同一映像、入口和模块配置下用不同输入创建 frame_create（observe:true），分别 run 到 Returned。可以使用帧或快照。每个观测记录最多 8192 次指令提交和 8192 次访存。
 2. 调用 vm_paths，传入映像 handle 和 traces 数组（1–16 个句柄）。按地址、读写方向和位宽汇总，含栈和被调用函数。accesses 支持 cursor / limit。allSamples 只表示所选执行都访问过，constant 要求全部值已知且相同。samples.outputs 是前 8 个非栈写事件，非最终内存镜像。callees 显示前 16 个被调入口，每个至多汇总 64 次调用，aliases 用从零开始的 Win64 寄存器参数下标标识观测到的返回别名。模型模拟和手动输入不是原生运行证明。
 3. decompile_function 可传 traces、observed_only:true 和目标 va。按路径并集解码，保留冲突边，VM fold 标记部分求值和剪枝。只反映样本，不枚举未提供的输入。拒绝人工选边、跳写、截断和未返回的样本。
-4. inline_small:true 按折叠后的表达式成本决定，inline_cost 默认 10（1–64），单目标扫描上限 48 条指令。命名优先。HIR 语句树保留结构化条件、循环、调用、赋值、返回和跳转，未支持的表达式保留原文。memory.lifetimes 给出静态访问范围、活跃块数与取址后保守的退出点，不代表已证明的 C++ 析构位置。opaque 表示对象类型和大小未确定。虚表名称提示要求同一接收者类型、槽位和唯一已命名目标。
+4. inline_small:true 按折叠后的表达式成本决定，inline_cost 默认 10，完整静态函数中单调用点目标默认 20，显式值 1–64 优先，单目标扫描上限 48 条指令。命名优先。HIR 语句树保留结构化条件、循环、调用、赋值、返回和跳转，未支持的表达式保留原文。memory.lifetimes 给出静态访问范围、活跃块数与取址后保守的退出点，不代表已证明的 C++ 析构位置。opaque 表示对象类型和大小未确定。虚表名称提示要求同一接收者类型、槽位和唯一已命名目标。
+
+### 自动探索与对象化
+
+在带 observe:true 的初始帧上调用 vm_explore，例如：
+
+    {"name":"vm_explore","arguments":{"handle":"FRAME","index":0,"limit":8,"max_steps":8000,"timeout_ms":3000}}
+
+index 选择 RCX、RDX、R8、R9 中的一个标量（从 0 开始）。从已执行指令的比较、测试、减法立即数生成边界候选，逐个分叉重放。每次最多 16 次尝试，max_steps 针对单次，timeout_ms 限制整批。只对正常返回且未截断的不同执行结果保存快照。将返回的 traces 交给 vm_paths 或带 observed_only:true 的 decompile_function。使用后逐个 unload。remaining 为零只代表候选队列耗尽。该策略不求解多参数约束，不自动分配指针目标。
+
+在真实 UE 包装入口启动的观测帧中，向 decompile_function 同时提供 jmap、trace 和 observed_only:true，可依据已验证的容器传递关系恢复缓冲区与全局对象并重写复制调用。伪代码中的 inferred 是布局和调用行为推断。optimization.ancestry 为实际执行过的虚表调用记录至多四层已返回调用者，每站点最多八个样本。静态候选不会自动获得未经证实的方法名。

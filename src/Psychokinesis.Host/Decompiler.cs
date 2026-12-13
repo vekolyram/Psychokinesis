@@ -36,7 +36,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         if (p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
         {
             var signature = p["wrapper"] == null ? null : (ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
-            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),p.N("inline_cost",10,64),ct);
+            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),p["inline_cost"]==null?0:p.N("inline_cost",10,64),only?ObjectFacts.Infer(image,ue,trace,ct):new(),ct);
         }
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
         if (p.B("semantic"))
@@ -315,6 +315,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             tree.EndLoop(pc,cond!); depth--;
             Line(pc, depth, Go(pc + last.Length));
         }
+        else if(readable!=null && cond!=null && b.Next.Count==2 && TrySharedReturn(b,cond,depth))return;
         else if (readable != null && cond != null && b.Next.Count == 2 && b.Next.All(x => x > b.Start && incoming[x] == 1 && blocks.ContainsKey(x)) &&
             blocks[b.Next[1]].Body[^1].IsReturn && (cond.Contains(" != ") || cond.Contains(" == ")) && !cond.Contains("unsigned(") && !cond.Contains("signed("))
         {
@@ -337,7 +338,13 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             tree.Else();
             Body(no, depth + 1, true);
             tree.End();
-            if (yes.Next.Count == 1) Line(pc, depth, Go(yes.Next[0]));
+            if (yes.Next.Count == 1)
+            {
+                var join=yes.Next[0];
+                if(readable!=null && join>Math.Max(yes.Start,no.Start) && incoming.GetValueOrDefault(join)==2 && blocks.TryGetValue(join,out var continuation) && nested.Add(join))
+                    Body(continuation,depth);
+                else Line(pc,depth,Go(join));
+            }
         }
         else if (cond != null)
             tree.Split(pc,cond,Go(last.Target!.Value),Go(pc + last.Length));
@@ -349,6 +356,28 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             Line(pc, depth, $"asm({last.Text});");
         }
         else if (b.Next.Count == 1) Line(pc, depth, Go(b.Next[0]));
+    }
+
+    // Duplicate only a proven constant boolean return after frame removal.
+    readonly Dictionary<ulong,int> expanded=[];
+    bool TrySharedReturn(Block b,string cond,int depth)
+    {
+        if(readable?.Signature?.Result!="bool" || !blocks.TryGetValue(b.Next[0],out var exit) ||
+           !blocks.TryGetValue(b.Next[1],out var next) || incoming[exit.Start]<2 ||
+           incoming[next.Start]!=1 || next.Start<=b.Start || exit.Start<=b.Start ||
+           !exit.Body[^1].IsReturn || exit.Body.Count<2 || exit.Body[0].Native() is not
+           {Plain:true,Op:"XOR",Args:[{Text:"al" or "eax"} d,var s]} || d.Text!=s.Text ||
+           exit.Body.Skip(1).SkipLast(1).Any(i=>readable.Lines.GetValueOrDefault(i.Address)!=""))return false;
+        var pc=b.Body[^1].Address;
+        tree.BeginIf(pc,cond);
+        tree.Add(exit.Body[^1].Address,"return false;");
+        tree.End();
+        expanded[exit.Start]=expanded.GetValueOrDefault(exit.Start)+1;
+        if(expanded[exit.Start]==incoming[exit.Start])nested.Add(exit.Start);
+        nested.Add(next.Start);
+        readable.Regions.Structured++;
+        Body(next,depth);
+        return true;
     }
 
     // A single-entry chain ending at the immediate postdominator.
