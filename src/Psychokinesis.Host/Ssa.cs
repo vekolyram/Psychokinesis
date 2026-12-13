@@ -9,7 +9,7 @@ static class Ssa
     internal record Phi(ulong Block, string Name, string Id, Dictionary<string, string> Incoming);
     internal record Effect(string[] Reads, string[] Writes, bool Opaque);
 
-    internal record Analysis(Dictionary<ulong, Effect> Effects, Dictionary<ulong, string[]> Uses, Phi[] Phis);
+    internal record Analysis(Dictionary<ulong, Effect> Effects, Dictionary<ulong, string[]> Uses, Phi[] Phis, StackMemory? Stack);
     internal static string Def(ulong va, string name) => $"{name}.{va:x}";
     public static Slice Render(Image image, JsonObject p, Jmap? ue, State? trace, CancellationToken ct)
     {
@@ -160,6 +160,8 @@ static class Ssa
             }
         }
         // Unknown internal IR branches and side effects are full barriers.
+        var stack = conservativeCalls ? new StackMemory(g,effects) : null;
+        if(stack!=null) foreach(var e in effects.Values) universe.UnionWith(e.Writes);
         var all = universe.Order().ToArray();
         var callerSaved = all.Where(x => x.StartsWith("XMM") || x.StartsWith("YMM") || x.StartsWith("ZMM")).ToArray();
         var ends = new Dictionary<(ulong, string), string>();
@@ -223,6 +225,6 @@ static class Ssa
         } while (changed);
         return new(effects, usesAt.ToDictionary(x => x.Key, x => x.Value.Select(Resolve).ToArray()),
             phis.Where(x => !alias.ContainsKey(x.Id)).Select(x => x with {
-                Incoming = x.Incoming.ToDictionary(k => k.Key, k => Resolve(k.Value)) }).ToArray());
+                Incoming = x.Incoming.ToDictionary(k => k.Key, k => Resolve(k.Value)) }).ToArray(),stack);
     }
 }

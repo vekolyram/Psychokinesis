@@ -67,6 +67,12 @@ xref 每次最多扫描 64 KiB，从调用方给定的指令边界开始。相�
 - 调用现场：在调用方 `frame_create` 时设置 `observe:true`，再运行 VM。记录随快照分叉，最多 8192 次提交。对调用方或被调方执行 `decompile_function`，传入 `trace` 帧或快照句柄和 `observed_only:true`，仅沿提交过的边解码。可同时传 `semantic:true` 额外获取静态摘要。拒绝截断、人工选边、跳写或未执行的入口。
 - `optimization.inherited` 显示进入该函数的已知寄存器。`optimization.transfers` 按调用点报告 RCX、RDX、R8、R9、返回时 RAX、间接槽地址和实际目标。寄存器值不等同于形参，发生冲突或未知时单值留空。`complete` 只描述所选视图。路径视图合并同一地址的多次执行，不代表所有输入，也不保证任意组合的边都一起执行过。
 
+### 栈槽、区域与小函数内联
+
+- 可读视图按入口 RSP 归一化固定栈槽。负偏移记作 local，正偏移记作 home。重叠、索引和动态栈访问保守回退。Memory SSA 对至多 48 个槽分别编号，调用和无法区分的写入使旧版本失效。optimization.memory.reads 给出前 16 个读取的来源版本与可选 VM 地址。regions 统计支配树、后支配树及新的单入口汇合区域。
+- decompile_function 传入 jmap 和 inline_small:true 后，在调用点替换至多 6 条指令的匿名叶函数。仅支持单累加器、常量、参数别名、简单字段读取和有限整数运算。optimization.summaries 保留调用地址、目标、摘要表达式与内联状态。只传 readable:true 可查看摘要并保留调用。导出名、反射候选和本映像已经通过 wrapper 标注的原生目标均阻止内联。建议先标注已知包装关系，再分析调用者。
+- vtable_query 接受映像 handle，可用 va（调用点）、base（表地址）、target（实际目标）过滤并分页。可读分析累积静态候选，observed_only 在读取值与实际跳转一致时追加观测记录。每个映像上限 4096 条，clear:true 清空虚表索引，关闭映像释放索引及原生命名。候选和观测均不会改写静态 CFG。
+
 ## 跨函数数据流与 UE 布局
 
 `function_flow` 从映像句柄和 VA 开始，对每个 Win64 调用上下文跟踪 RCX、RDX、R8、R9、栈地址、静态地址和 RAX 返回别名。汇合时只保留各前驱一致的来源。遇到调用先清除易失寄存器，仅在看完所有可达返回路径且结果一致时传播返回别名。寄存器中的值可能没被使用，不能据此推算参数个数。该分析不模拟任意内存、堆别名和间接调用目标。

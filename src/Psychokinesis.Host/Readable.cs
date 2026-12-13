@@ -67,6 +67,13 @@ sealed class Readable
     readonly Dictionary<string, ulong> copies = [];
     readonly HashSet<(ulong Site, string Id)> substituted = [];
     readonly Dictionary<string, string> inherited = [];
+    public readonly Regions Regions;
+    public IEnumerable<string> Locals => a.Stack!.Declarations(Lines);
+    readonly Dictionary<string, Hir> stored = [];
+    int forwarded;
+    readonly Jmap? ue;
+    readonly bool inline;
+    readonly List<object> summaries = [];
     int folded, evaluated;
     public object Report => new
     {
@@ -75,6 +82,10 @@ sealed class Readable
         dead = dead.Count,
         folded,
         evaluated,
+        forwarded,
+        memory = a.Stack!.Report(a, steps),
+        regions = Regions.Report,
+        summaries,
         inherited,
         transfers,
         scope = specialize ? "observed only" : "static with optional trace hints"
@@ -108,6 +119,7 @@ sealed class Readable
             return op.Bits == 64 || x == "0" ? x : $"u{op.Bits}({x})";
         }
         if (op.Kind != "mem") return op.Text;
+        if (op.BaseReg == "rsp" && a.Stack?.At(pc) is string slot) return slot;
         var key = Id(pc, op.BaseReg);
         if (!op.Indexed && op.Displacement == 0 && args.GetValueOrDefault(key) is { Pointer: true } p && p.Size * 8 == op.Bits)
             return "*" + p.Name;
@@ -127,9 +139,13 @@ sealed class Readable
             y = arg.Enum?.GetValueOrDefault(right.Displacement) ?? y;
         return op switch { "JZ" or "JE" => $"{x} == {y}", "JNZ" or "JNE" => $"{x} != {y}", _ => null };
     }
-    public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, CancellationToken ct)
+    public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, Jmap? plugin, bool inlineSmall, CancellationToken ct)
     {
         this.image = image;
+        ue = plugin;
+        inline = inlineSmall;
+        Regions = new(graph, ct);
+        if (signature != null) image.Remember(graph.Entry, signature.Name);
         modeled = modeledSites;
         Signature = signature;
         specialize = only;
@@ -300,7 +316,13 @@ sealed class Readable
         if (i.Target == null && v.Args is [{ Kind: "mem", Indexed: false, Displacement: >= 0 and <= 65536 } mem] && mem.Displacement % 8 == 0 &&
             defs.TryGetValue(Id(pc, mem.BaseReg), out var load) && load.Native() is { Plain: true, Op: "MOV", Args: [{ Bits: 64 }, { Kind: "mem", Indexed: false, Displacement: 0, Bits: 64 } src] } &&
             src.BaseReg.Length > 0 && OriginId(Id(load.Address, src.BaseReg)) == OriginId(Id(pc, "rcx")) && Id(pc, "rcx").Length > 0)
+        {
+            image.RecordSlot(pc, mem.Displacement / 8, args.GetValueOrDefault(Id(pc, "rcx"))?.Type, null, null);
+            if (specialize)
+                foreach (var s in samples.Where(s => !s.Modeled && s.Load is { Bits: 64 } r && r.Value == s.Next))
+                    image.RecordSlot(pc, mem.Displacement / 8, args.GetValueOrDefault(Id(pc, "rcx"))?.Type, s.Load!.Address, s.Next);
             candidate = $"vslot({expr.GetValueOrDefault(Id(pc, "rcx"), "rcx")}, {mem.Displacement / 8})";
+        }
         var result = Same(samples.Select(s => s.Result));
         var values = Abi.Select((_, k) => Same(samples.Select(s => s.Args?[k]))).ToArray();
         if (samples.Length > 0 || candidate != null)
@@ -326,13 +348,32 @@ sealed class Readable
             if (specialize && values[k] is ulong n) actual.Add(Number(n));
             else if (expr.TryGetValue(id, out var arg)) { actual.Add(arg); if (!i.Indirect) substituted.Add((pc, id)); }
             else if (defs.TryGetValue(id, out var def) && !def.IsCall) actual.Add(Abi[k].ToLowerInvariant());
+            else if (id.EndsWith(".in", StringComparison.Ordinal)) actual.Add(Abi[k].ToLowerInvariant());
             else break;
+        }
+        Hir.Summary? leaf = null;
+        if (i.Target is ulong va)
+        {
+            var names = image.KnownNames(va).Concat(image.ExportName(va) is string export ? new[] { export } : Array.Empty<string>()).Concat(ue?.Candidates(va) ?? []).Distinct().Take(2).ToArray();
+            if (names.Length == 1) name = string.Join("::", names[0].Split('.').Last().Split(':', StringSplitOptions.RemoveEmptyEntries).Select(PointerFlow.Identifier));
+            if (names.Length == 0 && image.CanInline && ue != null && summaries.Count < 32 && prefixes.ContainsKey(va))
+            {
+                try { leaf = Hir.Leaf(image, va, actual.FirstOrDefault() ?? "rcx"); }
+                catch (Exception e) when (e is VmStop or InvalidOperationException or OverflowException) { }
+                if (leaf != null) summaries.Add(new { site = Hex(pc), target = Hex(va), leaf.Kind, leaf.Instructions, expression = leaf.Value.Emit(), inlined = inline });
+            }
         }
         actual.Add("...");
         var output = Def(pc, "RAX");
         var local = $"result_{pc:x}";
         bool consumed = uses.ContainsKey(output) && !returnOnly.Contains(output);
         if (consumed) expr[output] = specialize && result.HasValue ? Number(result.Value) : local;
+        if (inline && leaf != null)
+        {
+            Lines[pc] = (consumed ? $"rax = {local} = " : "rax = ") + leaf.Value.Emit() + ";";
+            folded++;
+            return;
+        }
         string note = candidate == null ? "" : " /* virtual candidate */";
         if (target.HasValue && i.Target == null) note += $" /* VM → {Hex(target.Value)} */";
         Lines[pc] = (consumed ? $"rax = {local} = " : "") + $"{name}({string.Join(", ", actual)});" + note;
@@ -385,7 +426,8 @@ sealed class Readable
             store.BaseReg != "rax" && !store.Indexed && k + 5 == body.Count && body[k + 4].IsReturn && Signature?.ReturnBytes == 0)
         {
             Lines[pc] = Lines[body[k + 1].Address] = Lines[body[k + 2].Address] = "";
-            Lines[body[k + 3].Address] = $"{Value(body[k + 3].Address, store)} = ({pred}) ? 1 : 0;";
+            var select = new Hir.Select(new Hir.Atom(pred, 1), new Hir.Atom("1", 32), new Hir.Atom("0", 32));
+            Lines[body[k + 3].Address] = $"{Value(body[k + 3].Address, store)} = {select.Emit()};";
             folded += 3;
         }
         if (v is { Op: "LEA", Args: [{ Kind: "reg", Bits: 64 } destReg, { BaseReg: "rsp", Indexed: false } addr] } &&
@@ -395,14 +437,29 @@ sealed class Readable
             if (call != null && Id(call.Address, Reg(destReg.Text)) == Def(pc, Reg(destReg.Text)) &&
                 Id(pc, "rsp") == Id(call.Address, "rsp") && Id(pc, "rsp").Length != 0)
             {
-                expr[Def(pc, Reg(destReg.Text))] = "(" + addr.Text + ")";
+                expr[Def(pc, Reg(destReg.Text))] = a.Stack?.At(pc) is { } local ? "&" + local : "(" + addr.Text + ")";
                 copies[Def(pc, Reg(destReg.Text))] = pc;
             }
         }
+        if (v is { Op: "LEA", Args: [{ Bits: 64 } pointer, { BaseReg: "rsp" }] } && a.Stack?.At(pc) is { } slotName)
+            Lines[pc] = $"{pointer.Text} = &{slotName};";
         if (Lines.ContainsKey(pc) || v.Args is not [var dst, var src] || v.Op != "MOV" || src.Kind == "other") return;
         var rhs = Value(pc, src);
         if (dst.Kind == "mem" && !dst.Indexed && src.Kind == "imm" && expr.ContainsKey(Id(pc, dst.BaseReg)))
             substituted.Add((pc, Id(pc, dst.BaseReg)));
+        var stackSlot = a.Stack?.At(pc);
+        if (stackSlot != null && dst.BaseReg == "rsp" && src.Kind == "imm" && dst.Bits is 32 or 64 && src.Displacement >= 0)
+            stored[Def(pc, stackSlot)] = new Hir.Atom(rhs, dst.Bits);
+        if (stackSlot != null && src.BaseReg == "rsp" && dst.Kind == "reg" && dst.Bits is 32 or 64)
+        {
+            int slotIndex = Array.IndexOf(a.Effects[pc].Reads, stackSlot);
+            if (slotIndex >= 0 && stored.TryGetValue(a.Uses[pc][slotIndex], out var previous) && previous.Bits == dst.Bits)
+            {
+                rhs = previous.Emit();
+                expr[Def(pc, Reg(dst.Text))] = rhs;
+                forwarded++;
+            }
+        }
         if (dst.Kind == "mem") { Lines[pc] = $"{Value(pc, dst)} = {rhs};"; return; }
         if (dst.Kind != "reg" || dst.Bits is not (32 or 64)) return;
         var idOut = Def(pc, Reg(dst.Text));

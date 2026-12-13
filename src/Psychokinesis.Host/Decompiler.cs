@@ -33,10 +33,10 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             observations = Summaries.Observations(trace),
             imports = GuestSpace.Observations(trace)
         };
-        if (p.B("readable") || only || p["wrapper"] != null)
+        if (p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
         {
             var signature = p["wrapper"] == null ? null : (ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
-            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ct);
+            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),ct);
         }
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
         if (p.B("semantic"))
@@ -322,6 +322,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             Line(pc,depth,"}");
             Body(blocks[b.Next[0]],depth);
         }
+        else if (readable != null && cond!=null && b.Next.Count==2 && TryRegion(b,cond,depth)) return;
         else if (cond != null && Arms(b, out var yes, out var no))
         {
             nested.Add(yes.Start);
@@ -344,6 +345,41 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             Line(pc, depth, $"asm({last.Text});");
         }
         else if (b.Next.Count == 1) Line(pc, depth, Go(b.Next[0]));
+    }
+
+    // A single-entry chain ending at the immediate postdominator.
+    bool TryRegion(Block head,string condition,int depth)
+    {
+        for(int arm=0;arm<2;arm++)
+        {
+            var join=head.Next[1-arm];
+            var pc=head.Next[arm];
+            if(pc<=head.Start || join<=head.Start || pc==join || !blocks.ContainsKey(join) ||
+                !blocks.ContainsKey(pc) || !readable!.Regions.Region(head.Start,pc,join))continue;
+            List<Block> chain=[];
+            while(pc!=join && blocks.TryGetValue(pc,out var block) && incoming[pc]==1 &&
+                !nested.Contains(pc) && block.Next.Count==1 && block.Next[0]>pc &&
+                !block.Body[^1].Conditional && !block.Body[^1].Indirect)
+            {
+                chain.Add(block);
+                pc=block.Next[0];
+            }
+            if(pc!=join || chain.Count==0)continue;
+            var site=head.Body[^1].Address;
+            var test=arm==0?condition:$"!({condition})";
+            Line(site,depth,$"if ({test}) {{");
+            foreach(var b in chain){nested.Add(b.Start); Body(b,depth+1,true);}
+            Line(site,depth,"}");
+            readable.Regions.Structured++;
+            if(incoming[join]==2 && !nested.Contains(join))
+            {
+                nested.Add(join);
+                Body(blocks[join],depth);
+            }
+            else Line(site,depth,Go(join));
+            return true;
+        }
+        return false;
     }
 
     // Collect from decoded blocks, not rendered lines or a linear scan.
@@ -377,6 +413,8 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
             if (b.Start==graph.Entry && semantic!=null) Line(b.Start,0,"// "+semantic.Name);
             if (b.Start == graph.Entry && readable?.Signature is {} signature) Line(b.Start,0,signature.Header + " {");
             if (readable == null || b.Start != graph.Entry || incoming.ContainsKey(b.Start)) Line(b.Start, 0, Label(b.Start) + ":");
+            if(b.Start==graph.Entry && readable!=null)
+                foreach(var local in readable.Locals)Line(b.Start,1,local);
             Body(b, 1);
         }
         if (readable?.Signature != null && blocks.Count != 0) Line(graph.Entry,0,"}");

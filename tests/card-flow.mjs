@@ -168,6 +168,18 @@ try{
  assert.equal(Buffer.from(initial.hex,'hex').readUInt32LE(8),0);
  save('table-image.json',initial);
  assert.equal((await call('summary',{handle})).lifts,0);
+ // Register the candidate only after verifying the anonymous leaf view.
+ const ue_method='/Script/kards.MatchControllerV2:GetCurrentActionID';
+ const wrapperVa=await method(ue_method);
+ const anonymous=await slice('decompile_function',{va:wrapperVa,inline_small:true});
+ const getter=anonymous.optimization.summaries.find(s=>s.kind==='getter'&&s.inlined);
+ assert.ok(getter);
+ assert.ok(anonymous.code.includes(getter.expression));
+ const named=await slice('decompile_function',{va:getter.target,wrapper:wrapperVa,ue_method});
+ assert.ok(named.code.includes('::GetCurrentActionID('));
+ const retained=await slice('decompile_function',{va:wrapperVa,inline_small:true});
+ assert.ok(retained.code.includes('::GetCurrentActionID('));
+ assert.ok(!retained.optimization.summaries.some(s=>s.target===getter.target));
  const ssa=(va,extra={})=>slice('ssa',{va,limit:512,...extra});
  const checkSSA=data=>{
    assert.ok(data.complete);
@@ -209,6 +221,7 @@ try{
  assert.equal(copyTransfer.registers[1],source);
  assert.equal(copyTransfer.rax,'0x301000');
  await assert.rejects(slice('decompile_function',{va:entry,trace,observed_only:true}),/not observed/);
+ assert.ok(pathView.optimization.memory.reads.some(r=>r.address && r.version.startsWith(r.slot+'.')));
  const observed=await ssa(copy,{trace});
  checkSSA(observed);
  assert.ok(observed.trace.sites.length>0);

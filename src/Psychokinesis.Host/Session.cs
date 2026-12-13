@@ -254,6 +254,7 @@ sealed class Session(string root) : IDisposable
                 p["va"] = Hex(image.Address(new(old.Offset)).Value);
                 p["length"] = old.Length;
                 goto case "disassemble";
+            case "vtable_query": return Get<Image>(id).Vtables(p);
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct, TraceState()));
             case "ssa": return SliceResult(Ssa.Render(image, p, p["jmap"] != null ? Plugin() : null, TraceState(), ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));
