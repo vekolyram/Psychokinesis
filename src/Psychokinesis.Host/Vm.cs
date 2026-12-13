@@ -41,7 +41,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
         var old = Mem.Read(addr, value.Bits);
         if (state.Depth > 0) value = new(value.Bits, value.Value, value.Known, value.Source | (int)Origin.Assumption, value.Formula);
         var w = Mem.Match(addr, old, value);
-        var detail = state.Transfer?.Model.Name ?? image.Decode(state.Pc).Line(state.Ir);
+        var detail = state.Transfer?.Model.Name ?? state.Owner(image, state.Pc).Decode(state.Pc).Line(state.Ir);
         var ev = new Trace("write", state.Pc, state.Ir, detail, addr, old, value, null, w?.Field ?? "");
         if (w != null)
         {
@@ -89,7 +89,7 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
                 Put(names[i], arg);
                 if (args[i] != 0 && state.InputTypes.TryGetValue(names[i], out var type) && type.EndsWith('*'))
                 {
-                    state.Objects.Add(new(args[i],state.InputSizes.GetValueOrDefault(names[i]),type));
+                    state.Objects.Add(new(args[i], state.InputSizes.GetValueOrDefault(names[i]), type));
                 }
             }
             else Mem.Write(rsp + 8 + (uint)i * 8, arg, Origin.Input);
@@ -126,17 +126,25 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
                 if (state.Pc == State.Sentinel) { state.Stop = "Returned"; return; }
                 if (Stopwatch.GetTimestamp() >= until) { state.Stop = "Timeout"; return; }
                 if (state.Transfer != null) { StepSummary(); continue; }
-                ins ??= image.Decode(state.Pc);
-                if (state.Ir == 0 && (ins.Indirect || state.Bindings.Count != 0) &&
-                    Summaries.Resolve(image, state, ins) is Model model)
+                var owner = state.Owner(image, state.Pc);
+                ins ??= owner.Decode(state.Pc);
+                var import = state.Ir == 0 && ins.Indirect ? owner.Imports.At(ins) : null;
+                var link = import == null ? null : state.Space?.Link(import.Slot);
+                if (import != null && link == null && state.Space?.Includes(import.Dll) == true &&
+                    !state.Bindings.ContainsKey(state.Pc))
+                    throw new VmStop($"UnresolvedExport/{import.Dll}!{import.Name}");
+                if (state.Ir == 0 && (link == null || state.Bindings.ContainsKey(state.Pc)) &&
+                    (ins.Indirect || state.Bindings.Count != 0) && Summaries.Resolve(owner, state, ins) is Model model)
                 {
-                    BeginSummary(ins,model);
+                    BeginSummary(ins, model);
                     ins = null;
                     StepSummary();
                     continue;
                 }
-                if (state.Ir == 0 && ins.Indirect && image.Imports.At(ins) is ImportSymbol missing)
-                    throw new VmStop($"UnmodeledImport/{missing.Dll}!{missing.Name}");
+                if (import != null && link == null)
+                    throw new VmStop($"UnmodeledImport/{import.Dll}!{import.Name}");
+                if (link != null && Mem.Read(link.Import.Slot, 64).Require() != link.Target)
+                    throw new VmStop("ModifiedImport");
                 if (ins.Count == 0) throw new VmStop("LiftUnsupported/" + ins.Error);
                 if (state.Ir == 0)
                 {
@@ -155,6 +163,17 @@ sealed partial class Vm(Image image, State state, Func<int> pages) : IState
                         state.Events[^1] is { Kind: "branch" } ev && ev.Va == state.Pc && ev.Ir == state.Ir)
                         state.Events[^1] = ev with { Address = pc };
                     state.Completed++;
+                    if (state.Space != null && pc - owner.Base >= owner.Size && pc != State.Sentinel)
+                    {
+                        var dest = state.Owner(image, pc);
+                        if (dest != owner && dest.Find(pc)?.Execute == true)
+                        {
+                            var imported = owner.Imports.At(ins);
+                            var site = ins.IsCall ? state.Pc : state.Caller ?? state.Pc;
+                            var transition = imported == null ? null : new ModuleTransfer(Wire.Hex(site), imported.Dll, imported.Name, Wire.Hex(pc));
+                            state.Log(new("module", state.Pc, state.Ir, $"{owner.ModuleName} -> {dest.ModuleName}", pc, null, null, null, "", Module: transition));
+                        }
+                    }
                     state.Caller = ins.IsCall ? ins.Address : null;
                     state.Before.Clear();
                     foreach (var k in state.Registers.Keys)

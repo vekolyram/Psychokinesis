@@ -45,10 +45,13 @@ sealed class Page
     [System.Text.Json.Serialization.JsonIgnore] public bool Shared;
 }
 record Watch(ulong Address, int Size, ulong Mask, string Field);
-record Trace(string Kind, ulong Va, int Ir, string Detail, ulong Address, Word? Old, Word? Value, bool? Taken, string Field, CallFact? Call = null);
+record Trace(string Kind, ulong Va, int Ir, string Detail, ulong Address, Word? Old, Word? Value, bool? Taken, string Field, CallFact? Call = null, ModuleTransfer? Module = null);
 record Pending(string Id, long Version, Trace Event);
 sealed class State
 {
+    [System.Text.Json.Serialization.JsonIgnore] public GuestSpace? Space { get; set; }
+    public ModuleStamp[] Modules { get; set; } = [];
+    public Image Owner(Image main, ulong va) => Space == null || va - main.Base < main.Size ? main : Space.Owner(va) ?? main;
     public const ulong Stack = 0x7fff00000000, Sentinel = 0xfffffffffffffff0;
     public ulong Pc { get; set; }
     public ulong Entry { get; set; }
@@ -109,7 +112,7 @@ sealed class Memory(Image image, State state, Func<int> totalPages)
     public void Map(ulong start, ulong size)
     {
         ulong end = checked(start + size);
-        if (size == 0 || (start < image.Base + image.Size && end > image.Base)
+        if (size == 0 || (start < image.Base + image.Size && end > image.Base) || state.Space?.Overlaps(start, end) == true
             || state.Areas.Any(x => start < x.Start + x.Size && end > x.Start))
             throw new VmStop("InvalidMapping");
         state.Areas.Add(new(start, size));
@@ -121,7 +124,7 @@ sealed class Memory(Image image, State state, Func<int> totalPages)
         for (int i = 0; i < n; i++)
         {
             ulong a = addr + (uint)i;
-            if (image.Find(a) is Region r)
+            if (state.Owner(image, a).Find(a) is Region r)
             {
                 if (write && r.Execute) throw new VmStop("CodeWrite");
                 if (write && !r.Write) throw new VmStop("ReadOnly");
@@ -147,11 +150,17 @@ sealed class Memory(Image image, State state, Func<int> totalPages)
                 b = c.Value; known = c.Known; src |= c.Source;
                 if (known != 255) symbol += $"{i}:{c.Symbol}|";
             }
-            else if (image.Find(a) != null)
+            else if (state.Space?.Link(a & ~7UL) is GuestLink link)
             {
-                if (!read) { if (image.Read(addr, raw[..n]) != n) throw new VmStop("UnmappedMemory"); read = true; }
+                b = (byte)(link.Target >> ((int)(a & 7) * 8));
+                known = 255;
+                src |= (int)Origin.Image;
+            }
+            else if (state.Owner(image, a) is Image owner && owner.Find(a) != null)
+            {
+                if (!read) { if (owner.Read(addr, raw[..n]) != n) throw new VmStop("UnmappedMemory"); read = true; }
                 b = raw[i]; known = 255;
-                src |= (int)(image.Offset(new(a)) == null ? Origin.ZeroFill : Origin.Image);
+                src |= (int)(owner.Offset(new(a)) == null ? Origin.ZeroFill : Origin.Image);
             }
             else
             {

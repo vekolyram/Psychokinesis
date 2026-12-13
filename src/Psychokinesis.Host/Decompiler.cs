@@ -14,6 +14,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
     Dictionary<ulong,string>? notes;
     PointerFlow.Projection? semantic;
     Dictionary<ulong, CallFact> observations = [];
+    Dictionary<ulong, ModuleTransfer> imports = [];
     int loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback;
 
     public static Slice Render(Image image, JsonObject p, Jmap? ue, CancellationToken ct, State? trace = null)
@@ -22,7 +23,11 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         var extent = image.FunctionRange(start);
         var original = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
         var graph = ControlFlow.Specialize(original, trace);
-        var view = new Decompiler(graph, ue, ct) { observations = Summaries.Observations(trace) };
+        var view = new Decompiler(graph, ue, ct)
+        {
+            observations = Summaries.Observations(trace),
+            imports = GuestSpace.Observations(trace)
+        };
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
         if (p.B("semantic"))
         {
@@ -159,6 +164,8 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
 
     string Call(Instruction ins, NativeView view)
     {
+        if (imports.TryGetValue(ins.Address,out var imported))
+            return $"call {PointerFlow.Identifier(imported.Symbol)}(...); /* VM DLL {PointerFlow.Identifier(imported.Dll)} @ {imported.Target} */";
         if (observations.TryGetValue(ins.Address, out var call))
         {
             string op = call.Model == "return_rcx" ? "rcx" : $"{call.Model}(rcx, rdx, r8)";

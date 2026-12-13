@@ -26,7 +26,7 @@ sealed class Session(string root) : IDisposable
         resources.Add(id, new(img, obj));
         return id;
     }
-    string Open(JsonObject p)
+    string Open(JsonObject p, bool dll = false)
     {
         string path = Path.GetFullPath(p.S("path"));
         if (p.S("isa", "amd64") is not ("amd64" or "x64" or "x86_64")) throw new VmStop("Only AMD64 supported");
@@ -34,12 +34,14 @@ sealed class Session(string root) : IDisposable
             if (res.Data is Image other && string.Equals(other.Path, path, StringComparison.OrdinalIgnoreCase))
             {
                 if (other.Stamp != File.GetLastWriteTimeUtc(path).Ticks) throw new VmStop("Image changed: close first");
-                if (p.A("base", other.Base) != other.Base) throw new VmStop("RelocationUnsupported");
+                if (dll && !other.IsDll) throw new VmStop("Expected DLL");
+                if (p.A("base", other.PreferredBase) != other.Base) continue;
                 return id;
             }
         if (resources.Count >= 2048) throw new VmStop("ResourceLimit");
         var requested = p["base"] == null ? (ulong?)null : p.A("base");
-        var image = new Image(path);
+        var image = new Image(path, dll ? requested : null);
+        if (dll && !image.IsDll) { image.Dispose(); throw new VmStop("Expected DLL"); }
         if (requested.HasValue && requested.Value != image.Base) { image.Dispose(); throw new VmStop("RelocationUnsupported"); }
         string key = Id();
         resources.Add(key, new(key, image));
@@ -56,6 +58,9 @@ sealed class Session(string root) : IDisposable
                 path = img.Path,
                 length = img.Length,
                 imageBase = Hex(img.Base),
+                preferredBase = Hex(img.PreferredBase),
+                dll = img.IsDll,
+                relocations = img.RelocationCount,
                 entry = Hex(img.Entry),
                 opens,
                 readBytes = img.Reads,
@@ -78,6 +83,8 @@ sealed class Session(string root) : IDisposable
         stop = s.Stop,
         inputTypes = s.InputTypes,
         activeSummary = s.Transfer?.Model.Name,
+        space = s.Space?.Info(),
+        activeDll = s.Space?.Owner(s.Pc)?.ModuleName,
         va = Hex(s.Pc),
         ir = s.Ir,
         steps = s.Steps,
@@ -95,9 +102,10 @@ sealed class Session(string root) : IDisposable
     object Drop(string id)
     {
         var r = Find(id);
-        if (r.Data is Image)
+        if (r.Data is Image mapped)
         {
-            var users = resources.Where(x => x.Value.ImageId == id && x.Key != id).Select(x => x.Key).ToArray();
+            var users = resources.Where(x => x.Key != id && (x.Value.ImageId == id ||
+                Any(x.Value.Data)?.Space?.Modules.Contains(mapped) == true)).Select(x => x.Key).ToArray();
             if (users.Length > 0) return new { closed = false, count = users.Length, dependents = users.Take(64) };
         }
         (r.Data as IDisposable)?.Dispose();
@@ -151,9 +159,9 @@ sealed class Session(string root) : IDisposable
         if (name == "archive_list") return Page(vault.Ids().Select(x => (object)x), cursor, limit);
         if (name == "archive_info") return vault.Info(Guid.Parse(p.S("id")));
         if (name == "archive_delete") { vault.Delete(Guid.Parse(p.S("id"))); return new { deleted = true }; }
-        if (name is "image_open" or "analysis/open")
+        if (name is "image_open" or "analysis/open" or "dll_map")
         {
-            var key = Open(p);
+            var key = Open(p, name == "dll_map");
             if (name == "analysis/open")
             {
                 var img = Get<Image>(key);
@@ -174,13 +182,20 @@ sealed class Session(string root) : IDisposable
         var resource = Find(id);
         var imgId = resource.ImageId;
         var image = Get<Image>(imgId);
+        GuestSpace? Space()
+        {
+            var keys = p["modules"]?.AsArray();
+            if (keys == null || keys.Count == 0) return null;
+            if (keys.Count > 16) throw new VmStop("ModuleLimit");
+            return new GuestSpace(image, keys.Select(x => Get<Image>(x!.GetValue<string>())));
+        }
         State Mutable() => Get<State>(id);
         State View() => Any(resource.Data) ?? throw new VmStop("Expected snapshot or frame");
         State? TraceState()
         {
-            if(p["trace"]==null)return null;
-            var other=Find(p.S("trace"));
-            if(other.ImageId!=imgId)throw new VmStop("Different image");
+            if (p["trace"] == null) return null;
+            var other = Find(p.S("trace"));
+            if (other.ImageId != imgId && Any(other.Data)?.Space?.Modules.Contains(image) != true) throw new VmStop("Different image");
             return Any(other.Data) ?? throw new VmStop("Expected snapshot or frame");
         }
         Vm Machine() => new(image, Mutable(), Pages);
@@ -193,9 +208,23 @@ sealed class Session(string root) : IDisposable
         switch (name)
         {
             case "image_close": Get<Image>(id); return Drop(id);
+            case "dll_export":
+                {
+                    if (!Get<Image>(id).IsDll) throw new VmStop("Expected DLL");
+                    var export = image.Export(p.S("symbol")) ?? throw new VmStop("ExportNotFound");
+                    return new
+                    {
+                        module = image.ModuleName,
+                        export.Symbol,
+                        export.Ordinal,
+                        export.Forwarder,
+                        va = export.Forwarder == null ? Hex(export.Address) : null,
+                        executable = export.Forwarder == null && image.Find(export.Address)?.Execute == true
+                    };
+                }
             case "analysis/unload":
             case "unload":
-                if (resource.Data is Image) throw new VmStop("Use image_close explicitly");
+                if (resource.Data is Image { IsDll: false }) throw new VmStop("Use image_close explicitly");
                 if (p.B("persist"))
                 {
                     var saved = Dispatch("save", p, ct);
@@ -204,7 +233,8 @@ sealed class Session(string root) : IDisposable
                 return Drop(id);
             case "summary": case "analysis/summary": return Describe(id);
             case "function_summary":
-                return Summaries.Describe(image, Any(resource.Data), p.A("va"));
+                var view = Any(resource.Data);
+                return Summaries.Describe(view?.Owner(image, p.A("va")) ?? image, view, p.A("va"));
             case "image_read":
                 {
                     var address = p.A("va");
@@ -225,9 +255,9 @@ sealed class Session(string root) : IDisposable
                 p["length"] = old.Length;
                 goto case "disassemble";
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct, TraceState()));
-            case "ssa": return SliceResult(Ssa.Render(image,p,p["jmap"]!=null?Plugin():null,TraceState(),ct));
+            case "ssa": return SliceResult(Ssa.Render(image, p, p["jmap"] != null ? Plugin() : null, TraceState(), ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));
-            case "function_flow": return SliceResult(new PointerFlow(image, p["jmap"] != null ? Plugin() : null, p, ct).Trace(cursor,limit));
+            case "function_flow": return SliceResult(new PointerFlow(image, p["jmap"] != null ? Plugin() : null, p, ct).Trace(cursor, limit));
             case "ue_layout": return Plugin().Layout(p, cursor, limit, ct);
             case "ghidra_open":
                 Get<Image>(id);
@@ -244,12 +274,12 @@ sealed class Session(string root) : IDisposable
             case "slice_read": return Get<Slice>(id).Data;
             case "frame_create":
                 {
-                    var state = new State { Pc = p.A("va", image.Entry) };
+                    var state = new State { Pc = p.A("va", image.Entry), Space = Space() };
                     state.Entry = state.Pc;
                     if (p["ssa"] != null)
                     {
                         string key = p.S("ssa");
-                        if (Find(key).ImageId != imgId) throw new VmStop("Different image");
+                        if (Get<Image>(Find(key).ImageId) != state.Owner(image, state.Entry)) throw new VmStop("Different image");
                         var slice = Get<Slice>(key);
                         if (slice.Kind != "ssa" || slice.Data.GetProperty("entry").GetString() != Hex(state.Entry))
                             throw new VmStop("Expected SSA for this entry");
@@ -259,7 +289,7 @@ sealed class Session(string root) : IDisposable
                             state.InputSizes.Add(field.Name, field.Value.GetInt32());
                     }
                     Summaries.Bind(image, state, p["summaries"]?.AsArray());
-                    if (image.Find(state.Pc)?.Execute != true) throw new VmStop("ExecuteFault");
+                    if (state.Owner(image, state.Pc).Find(state.Pc)?.Execute != true) throw new VmStop("ExecuteFault");
                     var vm = new Vm(image, state, () => Pages() + state.Pages.Count);
                     if (p["args"]?.AsArray().Count > 128 || p["regions"]?.AsArray().Count > 256 || p["inputs"]?.AsArray().Count > 4096)
                         throw new VmStop("InputLimit");
@@ -316,11 +346,15 @@ sealed class Session(string root) : IDisposable
                     State st => new Payload(st, null),
                     _ => throw new VmStop("Expected frame, snapshot or slice")
                 };
+                if (payload.Snapshot?.Space is { } space) payload.Snapshot.Modules = space.Manifest(ct);
                 return new { id = vault.Save(image, payload, ct) };
             case "restore":
                 var data = vault.Restore(image, Guid.Parse(p.S("id")), ct);
                 if (data.Snapshot is { } snap)
                 {
+                    snap.Space = Space();
+                    if (!snap.Modules.SequenceEqual(snap.Space?.Manifest(ct) ?? []))
+                        throw new VmStop("ModuleMismatch: supply matching DLLs at their saved bases");
                     if (snap.Pages.Count + Pages() > 16384) throw new VmStop("ResourceLimit");
                     return new { handle = Add(imgId, new Snapshot(snap)), kind = "snapshot" };
                 }

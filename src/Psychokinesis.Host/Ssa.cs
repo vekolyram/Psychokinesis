@@ -129,6 +129,7 @@ static class Ssa
         // Dynamic types stay in this view. Only static inputTypes/inputSizes
         // are eligible for seeding a new frame.
         var calls = Summaries.Observations(trace);
+        var imports = GuestSpace.Observations(trace);
         var types = inputTypes.ToDictionary(x => x.Key + ".in", x => x.Value);
         if (trace?.Entry == entry)
             foreach (var (reg, type) in trace.InputTypes) types.TryAdd(reg + ".in", type);
@@ -185,6 +186,7 @@ static class Ssa
                         types = e.Writes.Select(w => Def(i.Address, w)).Where(types.ContainsKey)
                             .ToDictionary(id => id, id => types[id]),
                         call = i.IsCall ? calls.GetValueOrDefault(i.Address) : null,
+                        module = i.IsCall ? imports.GetValueOrDefault(i.Address) : null,
                         e.Opaque,
                         note = semantic?.Roles.GetValueOrDefault(Hex(i.Address)) ?? notes?.GetValueOrDefault(i.Address),
                         successors = i == b.Body[^1] ? b.Next.Select(Hex) : null

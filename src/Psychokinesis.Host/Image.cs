@@ -7,7 +7,7 @@ readonly record struct Rva(uint Value);
 readonly record struct FileOffset(long Value);
 readonly record struct Region(uint Start, uint Length, long Raw, uint Stored, bool Execute, bool Write, string Name);
 
-sealed class Image : IDisposable
+sealed partial class Image : IDisposable
 {
     public readonly string Path;
     public readonly long Length, Stamp;
@@ -28,7 +28,7 @@ sealed class Image : IDisposable
     int windowCount;
     string? digest;
 
-    public Image(string path)
+    public Image(string path, ulong? dllBase = null)
     {
         Path = path;
         Stamp = File.GetLastWriteTimeUtc(path).Ticks;
@@ -43,7 +43,12 @@ sealed class Image : IDisposable
                 throw new NotSupportedException("Expected AMD64 PE32+");
             unwindRva = checked((uint)p.ExceptionTableDirectory.RelativeVirtualAddress);
             unwindCount = p.ExceptionTableDirectory.Size / 12;
-            Base = p.ImageBase;
+            IsDll = (h.CoffHeader.Characteristics & Characteristics.Dll) != 0;
+            if (dllBase.HasValue && !IsDll) throw new VmStop("Expected DLL");
+            PreferredBase = p.ImageBase;
+            Base = dllBase ?? PreferredBase;
+            if (dllBase.HasValue && (Base < 65536 || Base % 65536 != 0)) throw new VmStop("Expected aligned DLL base");
+            exports = p.ExportTableDirectory;
             Entry = checked(Base + (uint)p.AddressOfEntryPoint);
             Size = checked((uint)p.SizeOfImage);
             Imports = new(this, p.ImportTableDirectory);
@@ -68,6 +73,7 @@ sealed class Image : IDisposable
                     throw new InvalidDataException("Section outside image or truncated PE");
             }
             Reads = file.Position;
+            if (Base != PreferredBase) LoadRelocations(p.BaseRelocationTableDirectory);
         }
         catch { file.Dispose(); throw; }
     }
@@ -112,6 +118,12 @@ sealed class Image : IDisposable
         return delta < r.Stored ? new(r.Raw + delta) : null;
     }
     public int Read(ulong va, Span<byte> dst, bool code = false)
+    {
+        int count = ReadRaw(va, dst, code);
+        if (relocations.Length != 0 && count != 0) ApplyRelocations(va, dst[..count]);
+        return count;
+    }
+    int ReadRaw(ulong va, Span<byte> dst, bool code = false)
     {
         int total = 0;
         while (!dst.IsEmpty && Find(va) is Region r && (!code || r.Execute))

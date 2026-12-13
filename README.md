@@ -1,6 +1,6 @@
 # Psychokinesis · 意念力
 
-面向本地 Windows x64 PE 的 stdio MCP 服务。C# 管理映像、执行现场、按需索引和归档，F# 用 B2R2 0.10.1 解码并解释 LowUIR。客户代码只在 VM 内运行。服务不会启动目标 EXE、加载目标 DLL 或将系统调用传给宿主。
+面向本地 Windows x64 PE 的 stdio MCP 服务。C# 管理映像、执行现场、按需索引和归档，F# 用 B2R2 0.10.1 解码并解释 LowUIR。EXE 和显式选择的 DLL 代码只在 VM 内解释执行。服务不会启动目标 EXE、将目标 DLL 装入宿主进程或将系统调用传给宿主。
 
 ## 启动
 
@@ -31,6 +31,7 @@ dotnet src/Psychokinesis.Host/bin/Release/net10.0/Psychokinesis.Host.dll
 | 工具 | 用法 |
 | --- | --- |
 | image_open / summary / image_close | 按规范路径复用只读映像。首选基址装载。占用中关闭会列出子句柄。 |
+| dll_map / dll_export | 按路径和基址复用 DLL 映像，按符号名或 #序号查询导出。 |
 | image_translate / image_read | 文件偏移与 VA 互转、读取映像。虚拟补零区没有文件偏移。 |
 | disassemble | 按机器指令长度前进。ir=true 展开 LowUIR。irFrom、irEnd 是本次切片内的半开区间。 |
 | decompile | 默认到基本块结束，linear=true 线性继续。寄存器级伪代码会折叠临时量和常规标志更新，精确语义以 IR 为准。 |
@@ -128,9 +129,23 @@ A、B 应分别显示 10 → 13、10 → 7。暂停时 memory_read 仍返回 10�
 - 已知位、定宽常量和区间上下界能证明的条件才会自动选择。SymbolicBranch 时可冻结现场，派生两支并分别给 run 传 choice=true/false。它记录假设与重复条件，不使用 SMT。事件按分支和写入比较，未记录的静默指令不计入公共前缀。
 - registers、events 分页查看现场。watch_clear 清空观察点。默认每批 10,000 条 IR、100 ms、符号深度 4。首次 JIT 也消耗时间，超时后可继续。每现场保留前 4096 个事件，之后标记 truncated。
 
+### DLL 虚拟映射
+
+1. 用 `image_open` 打开 EXE，用 `dll_map` 单独打开所需的 AMD64 DLL。省略 `base` 时使用首选基址。若区间冲突，可另选 64 KiB 对齐的基址。重定位仅支持 DIR64，读到对应范围时按基址差修正指针，磁盘文件保持只读。可以用 DLL 句柄直接做反汇编、反编译或 SSA。
+2. `dll_export` 使用 DLL 句柄和区分大小写的 `symbol`，也接受 `#62` 这样的十进制序号。直接导出返回 VA，转发导出返回 forwarder。
+3. `frame_create` 的 `modules` 传入至多 16 个 DLL 句柄。按文件名匹配导入，帧内的 IAT 指向虚拟导出地址。只在已选模块间解析依赖及转发，最多查找 8 层。模块重名、地址冲突或覆盖栈会被拒绝。未传入 modules 的帧继续使用原有摘要。
+4. 在帧上用 `function_summary` 查询调用点，检查 provider 和 guestTarget。显式入口绑定优先，其次是已选 DLL，最后是内置摘要。已选 DLL 的导出无法解析时，已识别的直接 IAT 转移会停在 UnresolvedExport。运行时的跨模块转移会写入 module 事件。可在 EXE 和对应 DLL 上使用同一份 trace 查看伪代码。
+5. 快照共享映像和链接关系，写入页按需复制。归档记录模块名、基址和文件 SHA-256。重启后重新映射相同 DLL，把新句柄放在 `restore.modules` 中。释放引用它们的帧、快照和切片后，用 `unload` 或 `image_close` 关闭 DLL。
+
+该映射器不会自动运行 DllMain 或 TLS 回调，不提供 Windows 进程环境、系统 API 或完整 SIMD 模拟。需要初始化的数据仍需调用者提供。可用实际文件回归跨模块调用、断点、重定位与跨进程恢复。
+
+```powershell
+node tests/card-dll.mjs "路径/程序.exe" "路径/反射.jmap" "$env:windir/System32/vcruntime140.dll" "输出目录"
+```
+
 ### 外部函数摘要和执行拦截
 
-`function_summary` 接受映像、执行帧或快照的 `handle` 与 `va`。可以查询 RIP 相对 IAT 调用、跳板以及直接调用该跳板的站点。返回 DLL、导入名、IAT 槽、模型来源和读写约定。当前只解析 PE32+ 普通按名导入，要求原始查找项与地址项一致。延迟加载、序号导入、已绑定的导入表和寄存器间接调用不在此范围内。不会把 DLL 加载进宿主。
+`function_summary` 接受映像、执行帧或快照的 `handle` 与 `va`。可以查询 RIP 相对 IAT 调用、跳板以及直接调用该跳板的站点。返回 DLL、导入名、IAT 槽、模型来源和读写约定。支持 PE32+ 普通按名和序号导入，要求原始查找项与地址项一致。延迟加载、已绑定的导入表和寄存器间接调用的静态识别不在此范围内。
 
 内置 CRT 模型支持 `memmove`、`memcpy`、`memset`。RCX 为目标，RDX 为源或填充值，R8 为字节数，RAX 返回目标。单次上限 64 KiB，重叠的 memcpy 会暂停。每个 VM 步骤最多写 8 字节，可能在部分写入后暂停。帧和快照保存摘要游标，写断点可用 resume 提交或跳过。要修改传入内存，请从调用前的快照分叉。已识别但没有模型的导入以 `UnmodeledImport/DLL!symbol` 暂停。
 

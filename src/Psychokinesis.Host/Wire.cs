@@ -35,6 +35,7 @@ static class Wire
         ir = e.Ir,
         detail = e.Detail,
         call = e.Call,
+        module = e.Module,
         address = Hex(e.Address),
         old = Show(e.Old),
         value = Show(e.Value),

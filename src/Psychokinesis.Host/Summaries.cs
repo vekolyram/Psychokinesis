@@ -56,8 +56,38 @@ sealed class ImportTable(Image image, DirectoryEntry directory)
             }
             j += (uint)n;
         }
-        if (value >= image.Size || image.Read(slot, cell) != 8 || BitConverter.ToUInt64(cell) != value) return null;
-        return Text(name) is string dll && Text(value + 2) is string symbol ? new(dll, symbol, slot, value) : null;
+        if (image.Read(slot, cell) != 8 || BitConverter.ToUInt64(cell) != value) return null;
+        return Text(name) is string dll && Symbol(value) is string symbol ? new(dll, symbol, slot, value) : null;
+    }
+    string? Symbol(ulong value) => (value >> 63) != 0 ? $"#{value & 65535}" :
+        value < image.Size ? Text(value + 2) : null;
+
+    public void ForModules(Dictionary<string, Image> modules, Action<ImportSymbol> bind)
+    {
+        if (directory.RelativeVirtualAddress <= 0) return;
+        Span<byte> row = stackalloc byte[20], word = stackalloc byte[8];
+        int budget = 65536;
+        for (int i = 0; i < Math.Min(directory.Size / 20, 1024); i++)
+        {
+            ulong rva = (uint)directory.RelativeVirtualAddress + (ulong)i * 20;
+            if (rva + 20 > image.Size || image.Read(image.Base + rva, row) != 20) throw new VmStop("Invalid imports");
+            uint name = BitConverter.ToUInt32(row[12..]), iat = BitConverter.ToUInt32(row[16..]);
+            if (name == 0 || iat == 0) break;
+            if (Text(name) is not string dll || !modules.ContainsKey(dll)) continue;
+            uint lookup = BitConverter.ToUInt32(row);
+            if (lookup == 0) lookup = iat;
+            for (ulong j = 0; ; j += 8)
+            {
+                if (--budget < 0 || lookup + j + 8 > image.Size || iat + j + 8 > image.Size ||
+                    image.Read(image.Base + lookup + j, word) != 8) throw new VmStop("Invalid import table");
+                ulong raw = BitConverter.ToUInt64(word);
+                if (raw == 0) break;
+                ulong slot = image.Base + iat + j;
+                if (slot % 8 != 0 || image.Read(slot, word) != 8 || BitConverter.ToUInt64(word) != raw)
+                    throw new VmStop("Expected an unbound AMD64 import table");
+                if (Symbol(raw) is string symbol) bind(new(dll, symbol, slot, raw));
+            }
+        }
     }
     public ImportSymbol? At(Instruction ins)
     {
@@ -121,7 +151,7 @@ static class Summaries
             var row = item!.AsObject();
             var va = row.A("va");
             var model = row.S("model");
-            if (!Models.Contains(model) || image.Find(va)?.Execute != true || !state.Bindings.TryAdd(va, model))
+            if (!Models.Contains(model) || state.Owner(image, va).Find(va)?.Execute != true || !state.Bindings.TryAdd(va, model))
                 throw new VmStop("InvalidSummaryBinding");
         }
     }
@@ -145,6 +175,9 @@ static class Summaries
             }
         }
         var imp = image.Imports.At(ins);
+        var link = imp == null ? null : frame?.Space?.Link(imp.Slot);
+        bool mapped = imp != null && frame?.Space?.Includes(imp.Dll) == true;
+        if (mapped && model?.Provider != "binding") model = null;
         return new
         {
             va = Hex(va),
@@ -152,7 +185,8 @@ static class Summaries
             dll = imp?.Dll,
             symbol = imp?.Name,
             slot = imp == null ? null : Hex(imp.Slot),
-            provider = model?.Provider,
+            provider = model?.Provider ?? (link != null ? "dll" : mapped ? "unresolved" : null),
+            guestTarget = link == null ? null : Hex(link.Target),
             model = model?.Name,
             returns = model == null ? null : "rcx",
             writes = model == null || model.Name == "return_rcx" ? null : "[rcx, rcx+r8)"
