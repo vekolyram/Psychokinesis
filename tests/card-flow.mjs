@@ -214,7 +214,15 @@ try{
  const delegate=await slice('decompile_function',{va:expanded.calls.direct.find(x=>x.sites.includes(expanded.expanded[0])).target,caller:moveVa,wrapper:moveWrapper});
  for(const [fn,stride] of [[helper,16],[delegate,1]]){
    assert.equal(fn.features.induction[0].stride,stride);
-   assert.ok(fn.code.includes('for (; cursor_'));
+   assert.ok(fn.code.includes('for (const ') && fn.features.induction[0].range);
+   assert.ok(fn.optimization.rewrites.some(r=>r.kind==='temporary scope'));
+   assert.ok(!fn.code.includes('cursor_'));
+   const raw=await slice('decompile_function',{va:fn.entry,caller:moveVa,wrapper:moveWrapper,high_level:false});
+   assert.equal(raw.instructions,fn.instructions);
+   assert.ok(raw.code.includes('for (; cursor_') && !raw.optimization.fingerprints.length);
+   assert.ok(!raw.code.includes('static_once('));
+   const partial=await slice('decompile_function',{va:fn.entry,caller:moveVa,wrapper:moveWrapper,limit:15});
+   assert.ok(!partial.complete && !partial.optimization.fingerprints.length && !partial.code.includes('static_once('));
    assert.equal(fn.lineVa.length,fn.code.split('\n').length);
    assert.ok(fn.optimization.webs.some(w=>w.livePoints>0 && w.definitions>=2));
    assert.ok(fn.optimization.objectsOnStack.some(o=>o.releases.some(r=>r.starts.length)));
@@ -228,6 +236,15 @@ try{
      assert.ok(edge.copies.every(c=>c.dest!==c.source));
    }
  }
+ assert.ok(helper.code.includes('compare_utf16_ascii_icase') && helper.code.includes('||') && !helper.code.includes('flags'));
+ const cmp=helper.optimization.fingerprints.find(x=>x.name==='compare_utf16_ascii_icase');
+ assert.ok(cmp.paths>=3 && cmp.results.length===10);
+ assert.ok(helper.optimization.rewrites.some(x=>x.kind==='ZF join'));
+ assert.ok(delegate.code.includes('static_once(') && delegate.code.includes('memcpy(') && !delegate.code.includes('GS:'));
+ assert.ok(delegate.optimization.fingerprints.some(x=>x.status==='mutable image data' && !x.name));
+ assert.ok(delegate.optimization.rewrites.some(x=>x.kind==='phi select'));
+ assert.ok(delegate.optimization.rewrites.some(x=>x.kind==='static bytes' && x.hint==='0x03, 0x0a'));
+ console.log('PASS VM fingerprint, ZF join, range loops, static initializer, RAII scope and fallback');
  assert.ok(helper.code.includes('TArray<FString>') && helper.code.includes('break;'));
  assert.ok(delegate.optimization.objectsOnStack.some(o=>o.constructors.length && o.cleanup.length));
  assert.ok(delegate.optimization.raii.some(r=>helper.optimization.raii.some(h=>h.target===r.target && h.kind==='release_storage')));

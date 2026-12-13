@@ -142,6 +142,7 @@ sealed partial class Decompiler
         nested.Add(entry);
         if (early != null) { nested.Add(early.Start); nested.Add(cleanup!.Start); }
         string cursor = readable.Rename(update.Address, iv.Text);
+        var range=readable.Advanced ? readable.Range(tree,guard,header,region,graph,iv.Text,bound.Text,stride,update.Address,cursor):null;
         string increment = stride switch { 1 => cursor + "++", -1 => cursor + "--", _ => cursor + (stride < 0 ? " -= " : " += ") + Math.Abs(stride) };
         if (hit != null)
         {
@@ -153,8 +154,8 @@ sealed partial class Decompiler
         hiddenUpdate = update.Address;
         foreach (var action in plan) action();
         hiddenUpdate = null;
-        tree.EndLoop(latch.Body[^1].Address, $"{cursor} != {bound.Text}", increment);
-        induction.Add(new { header = Hex(header.Start), latch = Hex(latch.Start), stride, blocks = region.Count });
+        tree.EndLoop(latch.Body[^1].Address, $"{cursor} != {bound.Text}", increment,range);
+        induction.Add(new { header = Hex(header.Start), latch = Hex(latch.Start), stride,range, blocks = region.Count });
         loops++;
         readable.Regions.Structured++;
         if (hit != null && nested.Add(normal.Next[0])) Body(blocks[normal.Next[0]], depth);

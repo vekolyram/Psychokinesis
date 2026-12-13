@@ -121,7 +121,7 @@ sealed partial class Readable
         forwarded,
         memory = a.Stack!.Report(a, steps),
         regions = Regions.Report,
-        webs,objectsOnStack=stackObjects,raii=raiiFacts,summaries,coalesced=boolLocals,
+        fingerprints,rewrites=Rewrites,webs,objectsOnStack=stackObjects,raii=raiiFacts,summaries,coalesced=boolLocals,
         ancestry,
         inferred,
         inherited,

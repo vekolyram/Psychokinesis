@@ -9,6 +9,8 @@ abstract record Hir(int Bits)
         Load l => 3 + l.Base.Cost,
         Binary b => 1 + b.Left.Cost + b.Right.Cost,
         Cast c => c.Input.Cost + (c.Bits == c.Input.Bits ? 0 : 1),
+        Predicate p=>1+p.Left.Cost+p.Right.Cost,
+        Member m=>1+m.Object.Cost,
         Select s => 2 + s.Test.Cost + s.Yes.Cost + s.No.Cost,
         _ => 1
     };
@@ -28,6 +30,14 @@ abstract record Hir(int Bits)
     public record Cast(Hir Input, int Width) : Hir(Width)
     {
         public override string Emit() => Input.Bits == Bits ? Input.Emit() : $"u{Bits}({Input.Emit()})";
+    }
+    public record Predicate(Hir Left,string Op,Hir Right):Hir(1)
+    {
+        public override string Emit()=>$"({Left.Emit()} {Op} {Right.Emit()})";
+    }
+    public record Member(Hir Object,string Field,int Width):Hir(Width)
+    {
+        public override string Emit()=>Object.Emit()+"."+Field;
     }
     public record Select(Hir Test, Hir Yes, Hir No) : Hir(Yes.Bits)
     {

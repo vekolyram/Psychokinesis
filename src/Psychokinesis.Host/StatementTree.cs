@@ -1,13 +1,13 @@
 // Structured statements own their children. Leaf expressions that are still
 // machine-specific remain opaque atoms, with the original VA on every node.
-sealed class StatementTree
+sealed partial class StatementTree
 {
     abstract record Stmt(ulong Pc);
     record If(ulong Site, Hir Condition, List<Stmt> Yes, List<Stmt> No) : Stmt(Site);
     record Loop(ulong Site, List<Stmt> Body) : Stmt(Site)
     {
         public Hir? Test;
-        public string? Update;
+        public string? Update,Range;
         public ulong Tail;
     }
     record Branch(ulong Site, Hir Test, string Yes, string No) : Stmt(Site);
@@ -40,13 +40,13 @@ sealed class StatementTree
         Current.Add(node);
         parents.Push(node.Body);
     }
-    public void EndLoop(ulong pc, string test,string? update=null)
+    public void EndLoop(ulong pc, string test,string? update=null,string? range=null)
     {
         End();
         var node = (Loop)Current[^1];
         node.Test = new Hir.Atom(test, 1);
         node.Tail = pc;
-        node.Update=update;
+        node.Update=update;node.Range=range;
     }
     public void Add(ulong pc, string text)
     {
@@ -58,12 +58,13 @@ sealed class StatementTree
         else if (text.EndsWith(");") && !text.StartsWith("asm(")) Current.Add(new Invoke(pc, new Hir.Atom(text[..^1])));
         else Current.Add(new Raw(pc, text));
     }
-    public void Emit(Action<ulong, int, string> line)
+    public void Emit(Action<ulong, int, string> line,Readable? analysis)
     {
         if (parents.Count != 0) throw new InvalidOperationException("Unclosed HIR block");
         // Suppress frame scaffolding only when no expression still uses the machine SP.
         bool NeedsSp(List<Stmt> body) => body.Any(s => s switch
         {
+            StaticInit init=>NeedsSp(init.Body),
             If b => b.Condition.Emit().Contains("rsp") || NeedsSp(b.Yes) || NeedsSp(b.No),
             Loop l => l.Test!.Emit().Contains("rsp") || NeedsSp(l.Body),
             Assign a when a.Target.Emit() == "auto rsp" => false,
@@ -102,6 +103,7 @@ sealed class StatementTree
             }
         }
         Simplify(root);
+        if(analysis?.Advanced==true)Recover(analysis);
         void Visit(List<Stmt> body, int depth)
         {
             foreach (var s in body)
@@ -109,15 +111,32 @@ sealed class StatementTree
                 var pc = s.Pc;
                 switch (s)
                 {
+                    case StaticInit init:
+                        line(pc,depth,$"static_once({init.Guard}) {{ /* inferred MSVC: sub_{init.Header:x}, sub_{init.Footer:x} */");
+                        Visit(init.Body,depth+1);
+                        line(pc,depth,"}");
+                        break;
+                    case Scope region:
+                        line(pc,depth,"{ /* RAII: "+region.Name+" (inferred) */");
+                        Visit(region.Body,depth+1);
+                        line(region.End,depth,"} /* "+region.Cleanup+" */");
+                        break;
                     case Branch branch: line(pc, depth, $"if ({branch.Test.Emit()}) {branch.Yes} else {branch.No}"); break;
                     case If b:
-                        line(pc, depth, $"if ({b.Condition.Emit()}) {{");
+                        if(b.Condition is Hir.Select {Yes:Hir.Predicate {Op:"||"} alternatives} select)
+                        {
+                            line(pc,depth,$"if (({select.Test.Emit()})");
+                            line(pc,depth+1,$"? ({alternatives.Left.Emit()} ||");
+                            line(pc,depth+2,alternatives.Right.Emit()+")");
+                            line(pc,depth+1,$": {select.No.Emit()}) {{");
+                        }
+                        else line(pc, depth, $"if ({b.Condition.Emit()}) {{");
                         Visit(b.Yes, depth + 1);
                         if (b.No.Count > 0) { line(pc, depth, "} else {"); Visit(b.No, depth + 1); }
                         line(pc, depth, "}");
                         break;
                     case Loop l:
-                        line(pc, depth, l.Update==null?"do {":$"for (; {l.Test!.Emit()}; {l.Update}) {{");
+                        line(pc, depth, l.Range!=null?$"for ({l.Range}) {{":l.Update==null?"do {":$"for (; {l.Test!.Emit()}; {l.Update}) {{");
                         Visit(l.Body, depth + 1);
                         line(l.Tail, depth, l.Update==null?$"}} while ({l.Test!.Emit()});":"}");
                         break;

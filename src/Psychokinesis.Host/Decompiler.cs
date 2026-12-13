@@ -46,7 +46,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                 if(dest==graph.Entry || !readable.Anonymous(dest) || ChildPrototype(dest) is not {} proto ||
                     !readable.Lines.GetValueOrDefault(call.Address,"").StartsWith($"sub_{dest:x}("))continue;
                 Slice child;
-                try{child=Render(image,new JsonObject{["va"]=Hex(dest),["limit"]=160,["readable"]=true},ue,ct,null,proto);}
+                try{child=Render(image,new JsonObject{["va"]=Hex(dest),["limit"]=160,["readable"]=true,["high_level"]=readable.Advanced},ue,ct,null,proto);}
                 catch(VmStop){continue;}
                 if(!child.Data.GetProperty("complete").GetBoolean() || child.Data.GetProperty("instructions").GetInt32()<8 ||
                     child.Data.GetProperty("code").GetString()!.Length>6000)continue;
@@ -88,6 +88,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             else if(p["wrapper"]!=null)signature=(ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
             view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),p["inline_cost"]==null?0:p.N("inline_cost",10,64),only?ObjectFacts.Infer(image,ue,trace,ct):new(),ct);
         }
+        if(trace==null && p["high_level"]?.GetValue<bool>()!=false)view.readable?.HighLevel(graph);
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
         if (p.B("semantic"))
         {
@@ -213,7 +214,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
 
     // A comparison can be folded only within the same block.
     // Unsigned and signed ordering must not be interchanged.
-    static string? Compare(NativeView previous, string op)
+    internal static string? Compare(NativeView previous, string op)
     {
         if (!previous.Plain || previous.Args.Length != 2 || previous.Op is not ("CMP" or "TEST")) return null;
         string a = Value(previous.Args[0]), b = Value(previous.Args[1]);
@@ -517,9 +518,9 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             if (readable == null || b.Start != graph.Entry || incoming.ContainsKey(b.Start)) Line(b.Start, 0, Label(b.Start) + ":");
             if(b.Start==graph.Entry && readable!=null)
                 foreach(var local in readable.Locals)Line(b.Start,1,local);
-            Body(b, 1);
+            if(!StaticLocal(b))Body(b, 1);
         }
-        tree.Emit(Print);
+        tree.Emit(Print,readable);
         if (readable?.Signature != null && blocks.Count != 0) Print(graph.Entry,0,"}");
         var result = Element(new
         {

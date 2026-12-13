@@ -20,6 +20,8 @@ sealed partial class Image
 
 sealed partial class Readable
 {
+    internal record LifetimeRegion(string Name,string Type,ulong Start,ulong[] Ends,bool Reused);
+    public readonly List<LifetimeRegion> Lifetimes=[];
     readonly List<object> stackObjects = [], raiiFacts = [];
     readonly List<string> aggregateDeclarations = [];
     readonly HashSet<string> aggregated = [];
@@ -109,6 +111,9 @@ sealed partial class Readable
                 foreach (var next in blocks[head].Next)
                     if (atBlock.TryGetValue(next, out var input) && !input.IsSupersetOf(active)) { input.UnionWith(active); pending.Enqueue(next); }
             }
+            if(type=="FString" && endVersions.Count>0 && endVersions.Values.All(s=>s.Count==1 && !s.Contains(0)) &&
+               endVersions.Values.SelectMany(s=>s).Distinct().ToArray() is [var begin])
+                Lifetimes.Add(new(slot,type,begin,endVersions.Keys.ToArray(),constructors.Any(c=>c!=begin)));
             stackObjects.Add(new
             {
                 slot,
