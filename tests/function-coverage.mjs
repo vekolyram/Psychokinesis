@@ -15,10 +15,11 @@ try{
  const j=await call('ue_import',{handle,path:map});
  const coverage=await call('ue_coverage',{handle:j.handle});
  const seen=new Set();
- const report={checked:0,complete:0,instructions:0,withFeature:{},withExit:{},retry:{attempts:0,completed:0,outputLimit:0}};
+ const report={checked:0,complete:0,instructions:0,withFeature:{},withExit:{},retry:{attempts:0,completed:0,outputLimit:0},
+   final:{complete:0,withExit:{},withTailCandidates:0,tailSites:0}};
  const count=(obj,k)=>obj[k]=(obj[k]??0)+1;
  const view=async(va,limit)=>{
-   const d=await call('decompile_function',{handle,va,limit,timeout_ms:3000});
+   const d=await call('decompile_function',{handle,va,limit,calls:true,timeout_ms:3000});
    await call('unload',{handle:d.handle});
    const r=d.result;
    assert.equal(r.lineVa.length,r.code?r.code.split('\n').length:0);
@@ -41,13 +42,26 @@ try{
      for(const [k,v] of Object.entries(r.features))if(v)count(report.withFeature,k);
      const gaps=new Set(r.exits.map(e=>e.reason));
      for(const reason of gaps)count(report.withExit,reason);
+     let last=r;
      if(gaps.has('budget')){
        report.retry.attempts++;
        try{
-         if((await view(va,512)).complete)report.retry.completed++;
+         last=await view(va,512);
+         if(last.complete)report.retry.completed++;
        }catch(e){
          if(!e.message.includes('exceeds output budget'))throw e;
          report.retry.outputLimit++;
+       }
+     }
+     if(last.complete)report.final.complete++;
+     for(const reason of new Set(last.exits.map(e=>e.reason)))count(report.final.withExit,reason);
+     const tails=last.calls.tailCandidates;
+     if(tails.length){
+       report.final.withTailCandidates++;
+       assert.ok(!last.complete);
+       for(const t of tails){
+         assert.ok(last.exits.some(e=>e.va===t.target&&e.reason==='outside'));
+         report.final.tailSites+=t.sites.length;
        }
      }
    }

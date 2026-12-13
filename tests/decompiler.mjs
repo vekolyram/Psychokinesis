@@ -23,9 +23,17 @@ const samples=[
  'e81b000000e816000000ffd0c3', // same callee twice, then indirect
  'c3',
  '300411880411c3', // indexed read-modify-write and pure store
- '803c11007501c3c3' // folded comparison reads through an index
+ '803c11007501c3c3', // folded comparison reads through an index
+ 'eb1e', // unconditional jump to a different runtime entry
+ '90ebfd', // back to the start of this same runtime function
+ '75dec3', // conditional transfer to an earlier runtime entry
+ 'ebbf' // jump into the middle of a runtime function
 ];
 samples.forEach((hex,i)=>pe.write(hex,0x400+32*i,'hex'));
+// The exception directory contains two sorted RUNTIME_FUNCTION records.
+pe.writeUInt32LE(0x3000,152+112+3*8);
+pe.writeUInt32LE(24,152+116+3*8);
+[0x1400,0x1402,0x3040,0x1420,0x1423,0x3040].forEach((v,i)=>pe.writeUInt32LE(v,0x2200+4*i));
 fs.writeFileSync(path,pe);
 const names=['VertexOrphaned','BooleanXOR','Xor_Int','XORByte','Base64Encode','ReceiveAdd'];
 fs.writeFileSync(map,JSON.stringify({objects:Object.fromEntries(names.map(n=>[n,{type:'Class'}]))}));
@@ -72,10 +80,18 @@ try{
  assert.equal((await call('summary',{handle})).lifts,0);
  const caller=await sample(12,{calls:true});
  assert.equal(caller.instructions,4);
- assert.deepEqual(caller.calls,{direct:[{target:'0x1400013a0',sites:['0x140001380','0x140001385']}],indirect:['0x14000138a']});
+ assert.deepEqual(caller.calls,{direct:[{target:'0x1400013a0',sites:['0x140001380','0x140001385']}],indirect:['0x14000138a'],tailCandidates:[]});
  assert.equal((await view({va:caller.calls.direct[0].target})).instructions,1);
  assert.equal((await sample(14)).features.indexedReads,1);
  assert.equal((await sample(15)).features.indexedReads,1);
+ const tail=await sample(16,{calls:true});
+ assert.equal(tail.runtimeEnd,'0x140001402');
+ assert.equal(tail.instructions,1);
+ assert.equal(tail.complete,false);
+ assert.equal(tail.exits[0].reason,'outside');
+ assert.deepEqual(tail.calls.tailCandidates,[{target:'0x140001420',sites:['0x140001400']}]);
+ assert.deepEqual((await view({va:'0x140001421',calls:true})).calls.tailCandidates,[]);
+ for(const i of [18,19])assert.deepEqual((await sample(i,{calls:true})).calls.tailCandidates,[]);
  const im=await call('image_open',{path:resolve('.local/transform.exe')});
  const d=await call('decompile_function',{handle:im.handle});
  const {features,code,complete}=d.result;

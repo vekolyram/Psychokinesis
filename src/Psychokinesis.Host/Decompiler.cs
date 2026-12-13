@@ -18,7 +18,7 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         var start = p.A("va", image.Entry);
         var extent = image.RuntimeRange(start);
         var graph = ControlFlow.Discover(image, p, ct, ceiling: extent?.End);
-        return new Decompiler(graph, ue, ct).Emit(extent?.End, p.B("calls"));
+        return new Decompiler(graph, ue, ct).Emit(extent, p.B("calls") ? image : null);
     }
 
     static string Label(ulong va) => $"L_{va:x}";
@@ -282,18 +282,27 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
 
     // Collect from decoded blocks, not rendered lines or a linear scan.
     // No callee is decoded until the client requests its own slice.
-    object Calls()
+    object Calls(Image image, ulong? runtimeStart)
     {
         var calls = graph.Blocks.SelectMany(b => b.Body).Where(i => i.IsCall).ToArray();
+        // An unconditional jump to a distinct runtime entry can be a tail
+        // call. Keep it separate from CALL and retain the uncovered exit.
+        var tails = graph.Blocks.Select(b => b.Body[^1])
+            .Where(i => !i.IsCall && !i.Conditional && i.Target is ulong dst && dst != runtimeStart &&
+                graph.Exits.GetValueOrDefault(dst) == "outside" && i.Native().Op == "JMP")
+            .GroupBy(i => i.Target!.Value)
+            .Where(g => image.Boundary(g.Key) == "runtime-entry")
+            .Select(g => new { target = Hex(g.Key), sites = g.Select(i => Hex(i.Address)) });
         return new
         {
             direct = calls.Where(i => i.Target.HasValue).GroupBy(i => i.Target!.Value)
                 .Select(g => new { target = Hex(g.Key), sites = g.Select(i => Hex(i.Address)) }),
-            indirect = calls.Where(i => !i.Target.HasValue).Select(i => Hex(i.Address))
+            indirect = calls.Where(i => !i.Target.HasValue).Select(i => Hex(i.Address)),
+            tailCandidates = tails
         };
     }
 
-    Slice Emit(ulong? runtimeEnd, bool includeCalls)
+    Slice Emit((ulong Start, ulong End)? extent, Image? callImage)
     {
         foreach (var b in graph.Blocks)
         {
@@ -303,10 +312,10 @@ sealed class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationToken ct)
         }
         var result = Element(new
         {
-            entry = Hex(graph.Entry), runtimeEnd = runtimeEnd.HasValue ? Hex(runtimeEnd.Value) : null,
+            entry = Hex(graph.Entry), runtimeEnd = extent.HasValue ? Hex(extent.Value.End) : null,
             endExclusive = Hex(graph.End), instructions = graph.Count, blocks = blocks.Count,
             symbols = ue?.Names(graph.Entry).Take(4),
-            calls = includeCalls ? Calls() : null,
+            calls = callImage == null ? null : Calls(callImage, extent?.Start),
             code = string.Join('\n', lines), lineVa,
             features = new { loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },
             complete = graph.Exits.Count == 0,
