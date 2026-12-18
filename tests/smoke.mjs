@@ -23,6 +23,13 @@ try{
  await c.rpc('analysis/unload',{handle:old.handle});
  assert.equal(im.entry,'0x140001000');
  assert.equal((await call('image_open',{path})).handle,handle);
+ const ir=await call('hir',{handle,va:'0x140001000',length:13,limit:32});
+ const cmp=ir.result.rows.items[0];
+ assert.equal(cmp.op,'CMP');
+ assert.equal(cmp.operands[0].register,'RCX');
+ assert.ok(cmp.defs.some(d=>d.key==='ZF' && d.id>0));
+ assert.ok(ir.result.rows.items[1].uses.some(u=>u.id===cmp.defs.find(d=>d.key==='ZF').id));
+ await drop(ir.handle);
  const dis=await call('disassemble',{handle,length:13,ir:true});
  assert.deepEqual(dis.result.rows.map(r=>r.length),[3,2,3,1,3,1]);
  assert.equal((await call('image_translate',{handle,offset:'512'})).va,im.entry);

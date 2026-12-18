@@ -7,7 +7,7 @@ sealed partial class Readable
     public string? Range(StatementTree tree, Block guard, Block header, Dictionary<ulong, Block> region, ControlFlow.Graph graph,
         string iv, string bound, long stride, ulong update, string cursor)
     {
-        if (stride is not (1 or 16) || !cursor.StartsWith("cursor_")) return null;
+        if (stride is not (1 or 16) || !cursorSites.Contains(update)) return null;
         var setup = guard.Body.SkipLast(2).TakeLast(stride == 16 ? 4 : 3).ToArray();
         if (setup.Length != (stride == 16 ? 4 : 3) ||
             setup[0].Native() is not { Plain: true, Op: "MOV", Args: [{ Bits: 64 } begin, { Kind: "mem", Indexed: false } data] } || begin.Text != iv ||
@@ -17,13 +17,13 @@ sealed partial class Readable
         if (stride == 16)
         {
             if (setup[2].Native() is not { Op: "SHL" or "SAL", Args: [var dst, { Kind: "imm", Displacement: 4 }] } || dst.Text != bound ||
-                a.Stack!.At(setup[0].Address) is not { } slot || inferred.GetValueOrDefault(slot) != "TArray<FString>" ||
+                a.Stack!.At(setup[0].Address) is not { } slot || LocalType(slot) != "TArray<FString>" ||
                 !a.Stack.Offsets.TryGetValue(setup[1].Address, out var n) || n != a.Stack.Origins[slot] + 8) return null;
             source = slot; element = "FString";
         }
         else
         {
-            if (data.BaseReg != "rip" || count.BaseReg != "rip" || Address(data.Text) + 8 != Address(count.Text)) return null;
+            if (setup[0].Rip(data) is not ulong dataVa || dataVa + 8 != setup[1].Rip(count)) return null;
             source = $"span_u8(u64[{data.Text}], u32[{count.Text}])"; element = "u8";
         }
         var loopId = Id(update, iv);
@@ -63,7 +63,7 @@ sealed partial class StatementTree
     {
         if (Current.Count < sites.Length || !Current.TakeLast(sites.Length).Select(s => s.Pc).SequenceEqual(sites)) return false;
         Current.RemoveRange(Current.Count - sites.Length, sites.Length);
-        root.RemoveAll(s => s is Raw r && r.Text == "u64 " + cursor + ";");
+        root.RemoveAll(s => s is Declaration d && d.Name==cursor);
         return true;
     }
 }

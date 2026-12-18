@@ -17,10 +17,10 @@ sealed partial class Readable
         Hir left = new Hir.Atom(x.Text, x.Bits), right = new Hir.Atom(Value(i.Address, y), x.Bits);
         if (v.Op == "TEST")
         {
-            if (x.Text != y.Text) left = new Hir.Binary(left, "&", right, x.Bits);
-            right = new Hir.Atom("0", x.Bits);
+            if (x.Text != y.Text) left = new Hir.Binary(left, HirOp.And, right, x.Bits);
+            right = new Hir.Integer(0, x.Bits);
         }
-        return new Hir.Predicate(left, "==", right);
+        return new Hir.Predicate(left, HirOp.Eq, right);
     }
     bool OnlyZero(Instruction i) => a.Effects[i.Address].Writes.All(w => uses.GetValueOrDefault(Def(i.Address, w)) == (w == "ZF" ? 1 : 0));
 
@@ -37,7 +37,7 @@ sealed partial class Readable
             {
                 if (!inputs.Contains(id)) continue;
                 var i = image.Decode(site);
-                if (i.IsCall && !i.Indirect || Lines.GetValueOrDefault(site, "").StartsWith("matched_")) continue;
+                if (i.IsCall && !i.Indirect || BooleanWrites.ContainsKey(site)) continue;
                 if (i.IsReturn && (Signature?.Result == "void" || Signature?.Discarded == true)) continue;
                 return false;
             }
@@ -70,7 +70,7 @@ sealed partial class Readable
                 if (k > j + 1 && src.Text != d.Text && ins[k - 1].Native() is { Plain: true, Op: "LEA", Args: [var reg, { Indexed: false, BaseReg: "rax" or "rcx" or "rdx" } addr] } &&
                     reg.Text == d.Text && uses.GetValueOrDefault(Def(ins[k - 1].Address, Reg(d.Text))) == 1)
                 {
-                    no = new Hir.Binary(new Hir.Atom(addr.BaseReg), addr.Displacement < 0 ? "-" : "+", new Hir.Atom(Math.Abs(addr.Displacement).ToString()), d.Bits);
+                    no = new Hir.Binary(new Hir.Atom(addr.BaseReg), addr.Displacement < 0 ? HirOp.Sub : HirOp.Add, new Hir.Integer(Math.Abs(addr.Displacement),d.Bits), d.Bits);
                     Lines[ins[k - 1].Address] = "";
                 }
                 if (cv.Op is "CMOVNZ" or "CMOVNE") (yes, no) = (no, yes);
@@ -105,12 +105,13 @@ sealed partial class Readable
                     if (p.Incoming.Values.Any(pending.Contains)) change |= pending.Add(p.Id);
             } while (change);
             if (g.Blocks.SelectMany(x => x.Body).Any(i => i != test && pending.Contains(Id(i.Address, "rax")) &&
-               !(i.IsCall && !i.Indirect) && !Lines.GetValueOrDefault(i.Address, "").StartsWith("matched_"))) continue;
+               !(i.IsCall && !i.Indirect) && !BooleanWrites.ContainsKey(i.Address))) continue;
             string name = "equal_" + phi.Block.ToString("x");
             boolLocals.Add(name);
             foreach (var (pc, pred) in inputs) PutExpr(pc, name, pred);
             Lines[set.Address] = "";
-            Conditions[branch.Address] = name;
+            FlagJoins[branch.Address]=name;
+            Conditions[branch.Address] = new Hir.Atom(name,1);
             Rewrites.Add(new { kind = "ZF join", site = Hex(phi.Block), sources = inputs.Keys.Select(Hex) });
         }
         // General SETcc: for signed conditions all SF/OF/ZF inputs, and
@@ -130,11 +131,11 @@ sealed partial class Readable
                 var producers = inputs.Select(p => defs.GetValueOrDefault(p!.Incoming[from])).Distinct().ToArray();
                 if (from == "entry" || producers is not [{ } cmp] || cmp.Native().Op is not ("CMP" or "TEST") ||
                    cmp.Native().Args.Any(arg => arg.Kind is not ("reg" or "imm")) ||
-                   Decompiler.Compare(cmp.Native(), "J" + v.Op[3..]) is not string predicate ||
+                   Decompiler.Compare(cmp.Native(), v.Opcode) is not {} predicate ||
                    a.Effects[cmp.Address].Writes.Any(w => uses.GetValueOrDefault(Def(cmp.Address, w)) != (flags.Contains(w) ? 1 : 0)) ||
                    !blocks.TryGetValue(Address(from), out var pred) || pred.Next.Count != 1 || !pred.Body.Contains(cmp) ||
                    pred.Body.SkipWhile(i => i != cmp).Skip(1).Any(i => i.Native().Op != "JMP")) break;
-                tests[cmp.Address] = new Hir.Atom(predicate, 1);
+                tests[cmp.Address] = predicate;
             }
             if (tests.Count != inputs[0]!.Incoming.Count) continue;
             var name = "predicate_" + set.Address.ToString("x");

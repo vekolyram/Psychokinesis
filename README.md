@@ -254,3 +254,42 @@ decompile_function 的 readable 模式自动尝试以下恢复。可在同一个
 - static_once 表示推断的 MSVC 一次性初始化。入口、慢路径和发布路径要引用相同的守卫，辅助函数还要有匹配的 TLS 索引和偏移。初始化体内的副作用保留。
 - RAII 块标记临时字符串的使用区间。结束注释记录推断的释放操作及原调用点。原始栈存储保留在外层。复用、多出口或有歧义的清理仍显式展示。
 - optimization.fingerprints 记录匿名叶函数的 VM 采样结果。每个候选限制在 56 条静态指令内，每个输入最多执行 2500 个 LowUIR 步骤。每个样本使用私有页和独立寄存器状态。按映像缓存最多 256 个候选。当前可建议 UTF-16 序数比较和 ASCII 大小写不敏感比较的名字。读可写映像数据时放弃命名。采样只用于展示，不会注册为 VM 执行模型或覆写符号。
+
+### 交互分析与类型化 HIR
+
+使用 image_open 返回的映像句柄。hir 按 cursor 和 limit 分页，instructions 控制 CFG 的指令预算。每一页独立生成切片，用完可 unload。行内包括操作码、前缀、操作数类别、宽度、寄存器、索引、比例、位移和 RIP 相对地址。大整数读取 rawHex，避免 JSON 数值损失精度。uses 和 defs 的整数 ID 及 phi 的输入输出仅在同一函数、同一图中有意义。barrier 表示不透明效果。
+
+F# 解码数据只保存枚举与数值，旧接口按需格式化。HIR 通过定义、操作数和控制流构造条件与结构化语句。机器指令回退、部分表达式叶子和最终别名渲染仍保留文本接口。hir 展示结构化前的图，decompile_function 返回高层视图。
+
+~~~jsonl
+{"name":"hir","arguments":{"handle":"IMAGE","va":"0x144b17ff0","instructions":256,"limit":32}}
+{"name":"trace_up","arguments":{"handle":"IMAGE","va":"0x144b01a00","depth":2,"timeout_ms":5000}}
+{"name":"symbol_edit","arguments":{"handle":"IMAGE","va":"0x144b01a00","name":"ContainsName","type":"void"}}
+{"name":"symbol_edit","arguments":{"handle":"IMAGE","va":"0x144b01a00","symbol":"arg1","name":"needle","type":"FString*"}}
+{"name":"symbol_edit","arguments":{"handle":"IMAGE","va":"0x144b01a00","symbol":"local_28","name":"tokens","type":"TArray<FString>"}}
+{"name":"symbol_list","arguments":{"handle":"IMAGE","va":"0x144b01a00"}}
+{"name":"symbol_edit","arguments":{"handle":"IMAGE","va":"0x144b01a00","symbol":"arg1","clear":true}}
+~~~
+
+- 这些名称和类型是手工标注示例。用 readable:true 查看 optimization.variables，传入原始 id。省略 symbol 可修改函数名及返回类型。缺少 UE 原型时，arg0 到 arg3 依次对应 Windows x64 整数参数寄存器 RCX、RDX、R8、R9，未指定的参数保留 unknown。支持常用整数和指针返回类型。局部类型影响声明和部分对象推断，不会改变 VM 的内存布局。
+- 同一映像最多保留 4096 条标注。它们只影响之后的请求，不回写 PE、jmap、已生成切片或持久化快照。关闭映像会清空标注。clear:true 清除该符号的名字及类型。
+- 映像 trace_up 按层扫描直接 E8 调用，通过 PE runtime function 范围和入口可达 CFG 校验。结果不覆盖所有间接调用、尾调用或缺少运行时函数表的叶函数。partial 表示预算或图覆盖受限。传 observe 帧或快照可查询实际调用栈，省略 va 查看当前栈，带 va 查看最后一次到达该指令时的栈。
+
+### 求值依赖与 VM 内存
+
+readable:true 在 optimization.dependencies 中报告当前图内可写全局量的可疑零值读取。对同一地址，若存在覆盖读取宽度且支配读取的写入则跳过该读取。最多返回 24 个地址，每个地址最多列 8 个读取和 8 个候选点。VM 叶函数采样另附 optimization.fingerprints[].dependencies 和 initializers。结果是线索，零值可以合法，address taken 只表示取址。程序不会自动运行找出的初始化函数。
+
+~~~jsonl
+{"name":"frame_create","arguments":{"handle":"IMAGE","va":"0x144b18034","observe":true,"regions":[{"address":"0x300000","size":16}]}}
+{"name":"run","arguments":{"handle":"FRAME","max_steps":35}}
+{"name":"vm_dependencies","arguments":{"handle":"FRAME","resolve":true,"timeout_ms":5000}}
+{"name":"trace_up","arguments":{"handle":"FRAME"}}
+{"name":"snapshot_create","arguments":{"handle":"FRAME"}}
+{"name":"memory_dump","arguments":{"handle":"SNAPSHOT","address":"0x300000","length":16}}
+{"name":"memory_write","arguments":{"handle":"FRAME","address":"0x300000","hex":"01020304"}}
+{"name":"memory_dump","arguments":{"handle":"FRAME","address":"0x300000","length":16}}
+~~~
+
+vm_dependencies 检查已观测路径上先读后写或从未写入的主映像可写数据。resolve:true 额外扫描候选写入和取址点，默认为关闭。仅适用于 observe:true 的帧及其快照，观察窗口有上限。memory_dump 同时返回 hex 和逐位 knownMask，未知位需单独处理。memory_write 仅允许修改活动帧的可写数据，在写时复制分支上校验整段并提交，失败保留原帧。两条命令单次上限 4096 字节。要从快照修改，先 snapshot_fork。
+
+本节地址仅适用于 2026-12-12 的本地 KARDS 构建。可在 Release 构建后运行 `node tests/interactive.mjs <PE> <jmap>` 复查。仓库不含游戏文件。

@@ -3,7 +3,7 @@ using Block = ControlFlow.Block;
 
 sealed partial class Decompiler
 {
-    string? armCondition;
+    Hir? armCondition;
     ulong? hiddenUpdate;
     readonly List<object> induction = [];
 
@@ -67,8 +67,8 @@ sealed partial class Decompiler
             incoming[exit] == 2 && incoming[other] == region.Values.Sum(b => b.Next.Count(x => x == other)) &&
             normal.Next is [var joinPc] && joinPc > exit && blocks.ContainsKey(joinPc) && !nested.Contains(joinPc) && incoming[joinPc] == 2 && alternative.Next.SequenceEqual(normal.Next) &&
             normal.Body.Count == 1 && alternative.Body.Count == 2 && alternative.Body[^1].Native().Op == "JMP" &&
-            readable.Lines.GetValueOrDefault(normal.Start) is { } reset && reset.StartsWith("matched_") &&
-            reset.EndsWith(" = false;") && readable.Lines.GetValueOrDefault(other) == reset.Replace(" = false;", " = true;"))
+            readable.BooleanWrites.TryGetValue(normal.Start,out var reset) && !reset.Value &&
+            readable.BooleanWrites.TryGetValue(other,out var on) && on.Value && on.Symbol==reset.Symbol)
             hit = alternative;
         // A second exit may be a guarded cleanup followed by a shared
         // empty epilogue. Duplicate only the return, never the cleanup.
@@ -76,10 +76,10 @@ sealed partial class Decompiler
         if (hit == null && alternatives is [var dst] && incoming[dst] == 1 &&
             blocks.TryGetValue(dst, out var arm) && arm.Body[^1].Conditional && arm.Next is [var ret, var free] &&
             blocks.TryGetValue(free, out var release) && incoming[free] == 1 && release.Next is [var end] && end == ret &&
-            release.Body.Count <= 4 && release.Body.Any(i => readable.Lines.GetValueOrDefault(i.Address, "").StartsWith("release_storage(")) &&
+            release.Body.Count <= 4 && release.Body.Any(i => readable.IsRelease(i.Address)) &&
             blocks.TryGetValue(ret, out var tail) && tail.Body[^1].IsReturn &&
             tail.Body.SkipLast(1).All(i => readable.Lines.GetValueOrDefault(i.Address) == "") &&
-            readable.Lines.GetValueOrDefault(tail.Body[^1].Address, "return;") == "return;" &&
+            !readable.Lines.ContainsKey(tail.Body[^1].Address) &&
             !nested.Contains(dst) && !nested.Contains(free) && free > dst)
         {
             early = arm; cleanup = release; epilogue = tail;
@@ -103,16 +103,16 @@ sealed partial class Decompiler
                     var dest = taken ? yes : no;
                     plan.Add(() =>
                     {
-                        tree.BeginIf(branch, taken ? armCondition! : $"!({armCondition})");
+                        tree.BeginIf(branch, taken ? armCondition! : new Hir.Not(armCondition!));
                         if (hit?.Start == dest)
                         {
-                            Line(dest, depth + 2, readable.Lines[dest]);
-                            Line(branch, depth + 2, "break;");
+                            readable.Lower(tree,dest,readable.Lines[dest]);
+                            tree.Break(branch);
                         }
                         else if (early?.Start == dest)
                         {
                             Body(early, depth + 2, true);
-                            tree.BeginIf(early.Body[^1].Address, $"!({armCondition})");
+                            tree.BeginIf(early.Body[^1].Address, new Hir.Not(armCondition!),true);
                             Body(cleanup!, depth + 3, true);
                             tree.End();
                             Line(epilogue!.Body[^1].Address, depth + 2, "return;");
@@ -125,7 +125,7 @@ sealed partial class Decompiler
                 }
                 var join = post[pc].Where(x => x != b.Start).Min();
                 bool invert = yes == join;
-                plan.Add(() => tree.BeginIf(branch, invert ? $"!({armCondition})" : armCondition!));
+                plan.Add(() => tree.BeginIf(branch, invert ? new Hir.Not(armCondition!) : armCondition!,invert));
                 if (!Path(invert ? no : yes, join)) return false;
                 if (!invert && no != join)
                 {
@@ -148,13 +148,13 @@ sealed partial class Decompiler
         {
             nested.Add(hit.Start);
             nested.Add(exit);
-            Line(exit, depth, readable.Lines[exit]);
+            readable.Lower(tree,exit,readable.Lines[exit]);
         }
         tree.BeginLoop(guard.Body[^1].Address);
         hiddenUpdate = update.Address;
         foreach (var action in plan) action();
         hiddenUpdate = null;
-        tree.EndLoop(latch.Body[^1].Address, $"{cursor} != {bound.Text}", increment,range);
+        tree.EndLoop(latch.Body[^1].Address, new Hir.Compare(new Hir.Atom(cursor),Relation.Ne,new Hir.Atom(bound.Text)), increment,range);
         induction.Add(new { header = Hex(header.Start), latch = Hex(latch.Start), stride,range, blocks = region.Count });
         loops++;
         readable.Regions.Structured++;

@@ -7,8 +7,8 @@ sealed partial class Readable
     public readonly Dictionary<ulong,string[]> Bindings=[];
     readonly List<string> boolLocals=[];
     public bool Discarded(ulong pc)=>returnOnly.Contains(Def(pc,"RAX"));
-    public string? LocalType(string name)=>inferred.GetValueOrDefault(name) ??
-        a.Stack!.Declarations(Lines).FirstOrDefault(x=>x.EndsWith(" "+name+";"))?.Split(' ')[0];
+    public string? LocalType(string name)=>image.Override(entryVa,name)?.Type??inferred.GetValueOrDefault(name) ??
+        a.Stack!.Declarations(Lines).FirstOrDefault(x=>x.Name==name).Type;
 
     // Coalesce disjoint boolean definitions at the original write sites.
     // Low-byte phi lowering requires no parallel copies on critical edges.
@@ -36,6 +36,7 @@ sealed partial class Readable
             boolLocals.Add(name);
             foreach(var (va,value) in assignments)
             {
+                BooleanWrites[va]=(name,value);
                 lowered.Remove(va);
                 Lines[va]=$"{name} = {(value?"true":"false")};";
             }
@@ -73,12 +74,13 @@ sealed partial class Readable
             if(!Anonymous(release))continue;
             foreach(var free in calls.Where(c=>c.Target==release))
             {
+                Releases[free.Address]=release;
                 if(!returnOnly.Contains(Def(free.Address,"RAX")))
                 {
-                    if(Lines.TryGetValue(free.Address,out var line) && line.Contains($"sub_{release:x}("))
+                    if(lowered.TryGetValue(free.Address,out var node) && node.Value is Hir.Call call)
                     {
                         lowered.Remove(free.Address);
-                        Lines[free.Address]=line.Replace($"sub_{release:x}(","release_storage(")+$" /* inferred: sub_{release:x} */";
+                        Lines[free.Address]=(node.Destination==null?"":node.Destination+" = ")+(call with{Name="release_storage"}).Emit()+$"; /* inferred: sub_{release:x} */";
                     }
                     continue;
                 }
@@ -89,5 +91,5 @@ sealed partial class Readable
             break;
         }
     }
-    public bool Anonymous(ulong va)=>ue!=null && ue.Candidates(va).Count==0 && !image.KnownNames(va).Any() && image.ExportName(va)==null;
+    public bool Anonymous(ulong va)=>image.Override(va,"$function")?.Name==null && ue!=null && ue.Candidates(va).Count==0 && !image.KnownNames(va).Any() && image.ExportName(va)==null;
 }

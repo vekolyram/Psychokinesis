@@ -23,7 +23,7 @@ sealed partial class Readable
     internal record LifetimeRegion(string Name,string Type,ulong Start,ulong[] Ends,bool Reused);
     public readonly List<LifetimeRegion> Lifetimes=[];
     readonly List<object> stackObjects = [], raiiFacts = [];
-    readonly List<string> aggregateDeclarations = [];
+
     readonly HashSet<string> aggregated = [];
     void RecoverObjects(ControlFlow.Graph graph)
     {
@@ -45,8 +45,8 @@ sealed partial class Readable
         }
         var starts = new Dictionary<long, List<ulong>>();
         foreach (var c in calls)
-            foreach (var arg in Bindings.GetValueOrDefault(c.Address, []))
-                if (arg.StartsWith('&') && stack.Origins.TryGetValue(arg[1..], out long off) && off < 0)
+            for(int k=0;k<Bindings.GetValueOrDefault(c.Address,[]).Length;k++)
+                if (Arg(c.Address,k) is {Kind:InputKind.StackAddress,Id:{} arg} && stack.Origins.TryGetValue(arg, out long off) && off < 0)
                 {
                     if (!starts.ContainsKey(off)) starts[off] = [];
                     starts[off].Add(c.Address);
@@ -60,12 +60,11 @@ sealed partial class Readable
             var ends = calls.Where(c => Load(c.Address, "rcx", 64) == off && image.LifetimeAt(c.Target!.Value)?.Kind == "release_storage").ToArray();
             var destroy = calls.FirstOrDefault(c => Load(c.Address, "rcx", 64) == off && Load(c.Address, "rdx", 32) == off + 8 &&
                 image.LifetimeAt(c.Target!.Value)?.Kind == "destroy_elements");
-            bool literal = passed.Any(p => Bindings[p].Any(x => x.StartsWith("L\"")));
+            bool literal = passed.Any(p=>Enumerable.Range(0,Bindings[p].Length).Any(k=>Arg(p,k).Kind==InputKind.Literal));
             // A helper receiving a stack output can forward the returned
             // receiver directly into a delimiter-based array builder.
-            bool chained = passed.Any(p => calls.Any(c => Bindings.GetValueOrDefault(c.Address) is [var first, _, var separator, ..] &&
-                first == $"result_{p:x}" && separator.StartsWith("L\"") && Bindings[p].Length == 2 &&
-                Bindings[p][1] == "&" + slot && Bindings[p][0].StartsWith("&self->")));
+            bool chained=passed.Any(p=>Bindings[p].Length==2 && Arg(p,0).Kind==InputKind.MemberAddress &&
+                Arg(p,1).Id==slot && calls.Any(c=>Arg(c.Address,0).Site==p && Arg(c.Address,2).Kind==InputKind.Literal));
             bool length = sites.Any(i => stack.Offsets[i.Address] == off + 8 && i.Native().Args.Any(x => x.BaseReg == "rsp" && x.Bits == 32));
             bool ctor = inferred.GetValueOrDefault(slot) == "FString";
             if (destroy == null && !ctor && !(ends.Length > 0 && (chained || length && literal || passed.Distinct().Count() >= 2 && literal))) continue;
@@ -77,8 +76,9 @@ sealed partial class Readable
                 return v.Op is not ("MOV" or "MOVSXD") || (d, m.Bits) is not ((0, 64) or (8, 32) or (8, 64) or (12, 32));
             })) continue;
             string type = destroy != null ? (literal ? "TArray<FString>" : "TArray<opaque16>") : "FString";
+            if(LocalDisplayType(slot,type)!=type)continue;
             inferred[slot] = type;
-            aggregateDeclarations.Add($"{type} {slot}; /* inferred */");
+
             foreach (var pair in stack.Origins.Where(x => x.Value >= off && x.Value < off + 16)) aggregated.Add(pair.Key);
             foreach (var i in sites)
             {
@@ -135,7 +135,8 @@ sealed partial class Readable
             if (image.LifetimeAt(target) is not { } fact || fact.Kind == "ambiguous") continue;
             if (raiiFacts.Count < 16) raiiFacts.Add(new { site = Hex(pc), target = Hex(target), fact.Kind, evidence = Hex(fact.Evidence) });
             if (fact.Kind != "release_storage" || !Anonymous(target) || !Discarded(pc) ||
-                Bindings.GetValueOrDefault(pc) is not [var arg, ..] || !Lines.GetValueOrDefault(pc, "").StartsWith($"sub_{target:x}(")) continue;
+                Bindings.GetValueOrDefault(pc) is not [var arg, ..] || !lowered.ContainsKey(pc)) continue;
+            Releases[pc]=target;
             lowered.Remove(pc);
             Lines[pc] = $"release_storage({arg}); /* inferred: sub_{target:x} */";
         }

@@ -11,11 +11,11 @@ sealed class StackMemory
     readonly List<object> lifetimes = [];
     readonly HashSet<string> escapes = [];
     public string? At(ulong pc) => sites.GetValueOrDefault(pc);
-    public IEnumerable<string> Declarations(Dictionary<ulong, string> lines)
+    public IEnumerable<(string Type,string Name)> Declarations(Dictionary<ulong, string> lines)
     {
         foreach (var (name, width) in widths)
-            if (sites.Any(s => s.Value == name && lines.GetValueOrDefault(s.Key) != "") || lines.Values.Any(text => text.Contains("&" + name, StringComparison.Ordinal)))
-                yield return width == 0 ? $"opaque {name};" : $"u{width} {name};";
+            if (sites.Any(s => s.Value == name && lines.GetValueOrDefault(s.Key) != "") || escapes.Contains(name))
+                yield return (width==0?"opaque":$"u{width}",name);
     }
     public object Report(Ssa.Analysis a, ILookup<ulong, ExecutionProfile.Step>? steps) => new
     {

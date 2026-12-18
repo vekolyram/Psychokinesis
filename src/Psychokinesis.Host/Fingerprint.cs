@@ -3,7 +3,7 @@ using static Wire;
 
 sealed partial class Image
 {
-    internal record Fingerprint(string? Name, string Status, int[] Results, int Paths);
+    internal record Fingerprint(string? Name, string Status, int[] Results, int Paths, Need[] Dependencies, object[] Initializers);
     readonly Dictionary<ulong, Fingerprint?> fingerprints = [];
     // Only execute small, closed leaf CFGs in a private LowUIR state.
     public Fingerprint? Probe(ulong target, CancellationToken ct)
@@ -22,7 +22,14 @@ sealed partial class Image
             const ulong left = 0x600000000000, right = left + 512;
             List<int> values = [];
             HashSet<string> paths = [];
-            Fingerprint Result(string? name, string status) => new(name, status, values.ToArray(), paths.Count);
+            Dictionary<string, Need> readsByAddress = [];
+            Fingerprint Result(string? name, string status)
+            {
+                var needs = readsByAddress.Values.Take(12).ToArray();
+                var missing = needs.Where(n => n.Candidate).Select(n => Wire.Address(n.Address)).ToHashSet();
+                var edges = Incoming(missing, false, 8, Deadline(new() { ["timeout_ms"] = 400 }), ct, out bool partial);
+                return new(name, status, values.ToArray(), paths.Count, needs, edges.Select(e => (object)new { function = Hex(e.Owner), site = Hex(e.Site), address = Hex(e.Target), e.Kind, partial }).ToArray());
+            }
             (string x, string y)[] probes = [("", ""), ("a", "A"), ("Ba", "bB"), ("xY", "xa"), ("Aa", "aA"), ("A", "ab"), ("abc", "a"), ("a1", "a2"), ("Z", "z"), ("a", "b")];
             foreach (var (x, y) in probes)
             {
@@ -37,15 +44,17 @@ sealed partial class Image
                 }
                 Put(left, x); Put(right, y);
                 vm.Run(2500, 100, 0, null, ct);
+                foreach (var need in ReadsBeforeWrite(state.Profile)) readsByAddress.TryAdd(need.Address, need);
                 if (state.Stop != "Returned" || state.Truncated || state.Profile.Full ||
                    vm.Get("RAX", 64) is not { Concrete: true } result) return Result(null, state.Stop);
                 var reads = state.Profile.Accesses;
                 if (reads.Any(a => a.Write && a.Address - State.Stack >= 0x10000)) return Result(null, "external write");
                 if (!counted && (!reads.Any(a => a.Address == left && a.Bits == 16) || !reads.Any(a => a.Address == right && a.Bits == 16))) return Result(null, "missing reads");
-                if (reads.Any(a => !a.Write && Find(a.Address)?.Write == true)) return Result(null, "mutable image data");
+                if (readsByAddress.Values.Any(n => n.Candidate)) return Result(null, "possible initialization dependency");
                 paths.Add(string.Join(",", state.Profile.Steps.Select(s => s.Site)));
                 values.Add(unchecked((int)result.Value));
             }
+            if (readsByAddress.Count != 0) return Result(null, "mutable image data");
             if (counted) return Result(null, "unclassified table transform");
             bool Match(StringComparison mode) => probes.Select(p => Math.Sign(string.Compare(p.x, p.y, mode))).SequenceEqual(values.Select(v => Math.Sign(v)));
             return Result(Match(StringComparison.OrdinalIgnoreCase) ? "compare_utf16_ascii_icase" : Match(StringComparison.Ordinal) ? "compare_utf16_ordinal" : null, "sampled");
@@ -74,9 +83,10 @@ sealed partial class Readable
         {
             ulong pc = i.Address, va = i.Target!.Value;
             if (!lowered.TryGetValue(pc, out var node) || node.Value is not Hir.Call call ||
-                call.Name != $"sub_{va:x}" || call.Arguments.Length < 3 || !Anonymous(va) ||
+                call.Arguments.Length < 3 || !Anonymous(va) ||
                 image.Probe(va, token) is not { } fp) continue;
-            fingerprints.Add(new { site = Hex(pc), target = Hex(va), fp.Name, fp.Status, fp.Results, fp.Paths });
+            fingerprints.Add(new { site = Hex(pc), target = Hex(va), fp.Name, fp.Status, fp.Results, fp.Paths, fp.Dependencies, fp.Initializers });
+            if (fp.Name != null) CompareCalls.Add(pc);
             if (fp.Name != null) lowered[pc] = (node.Destination, call with { Name = fp.Name + " /* VM inferred: sub_" + va.ToString("x") + " */" });
         }
     }

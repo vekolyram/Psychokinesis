@@ -8,7 +8,7 @@ sealed class ObjectFacts
 {
     public readonly Dictionary<ulong, string> Addresses = [];
     public readonly Dictionary<ulong, string> Types = [];
-    public ulong? CopySite;
+    public ulong? CopySite, CopySource, CopyDestination;
 
     public string Resolve(ulong x, string fallback) => Addresses.GetValueOrDefault(x, fallback);
     public static ObjectFacts Infer(Image image, Jmap? ue, State? state, CancellationToken ct)
@@ -18,16 +18,15 @@ sealed class ObjectFacts
         var p = new JsonObject { ["va"] = Hex(state.Entry), ["limit"] = 256 };
         var root = ControlFlow.Discover(image, p, ct, ceiling: image.FunctionRange(state.Entry)?.End);
         var projection = PointerFlow.Project(image, ue, p, root, ct);
-        if (projection?.Code == null || projection.Source == null) return o;
-        var source = Address(projection.Source);
-        var sites = projection.Roles.Where(x => x.Value.StartsWith("copy ")).Select(x => Address(x.Key)).ToArray();
-        if (sites.Length != 1) return o;
-        var copies = state.Profile.Steps.Where(s => s.Site == sites[0]).ToArray();
+        if(projection?.Copy is not {} evidence)return o;
+        var source=evidence.Source;
+        var copies = state.Profile.Steps.Where(s => s.Site == evidence.Site).ToArray();
         if (copies.Length == 0 || copies.Any(s => s.Args?[1] != source || s.Args[0] != s.Result) ||
             copies.Select(s => s.Result).Distinct().ToArray() is not [ulong dest] || dest == source || dest == 0) return o;
-        var type = projection.Code.Split(" " + projection.Name + "(")[0];
-        if (type.Contains('\n')) return o;
-        o.CopySite = sites[0];
+        var type=evidence.Type;
+        o.CopySite=evidence.Site;
+        o.CopySource=source;
+        o.CopyDestination=dest;
         o.Addresses[source] = "&global_" + source.ToString("x");
         o.Addresses[dest] = "&resultBuffer";
         o.Types[dest] = o.Types[source] = type;

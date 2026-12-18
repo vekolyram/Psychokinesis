@@ -74,8 +74,12 @@ sealed partial class PointerFlow
 {
     sealed record Edge(ulong Site, ulong? Target, Value?[] Args, Node? Child);
     sealed record Access(ulong Site, Value Pointer, bool Write, int Bytes);
+    internal record CopyEvidence(ulong Site,ulong Source,string Type);
     internal record Projection(string Name, string? ResultType, string? Container, string? Code,
-        string? Source, object[] Evidence, Dictionary<string, string> Roles);
+        string? Source, object[] Evidence, Dictionary<string, string> Roles)
+    {
+        internal CopyEvidence? Copy { get; init; }
+    }
     IPseudocodeProvider? provider => ue;
     readonly Dictionary<Value, string> inferred = [];
     readonly HashSet<Value> ambiguous = [];
@@ -162,7 +166,8 @@ sealed partial class PointerFlow
         var kind = output == null ? null : provider.Container(output);
         string name = Identifier(method.Owner.Split('.').Last()) + "::" + Identifier(method.Name);
         string? code = null, global = null;
-        Projection Summary() => new(name, output?.Type, kind, code, global, facts.ToArray(), roles);
+        CopyEvidence? transfer=null;
+        Projection Summary() => new(name, output?.Type, kind, code, global, facts.ToArray(), roles){Copy=transfer};
         if (binding is { } arg)
         {
             roles[Hex(arg.Load)] = $"{arg.Param.Type} {Identifier(arg.Param.Name)}";
@@ -235,6 +240,7 @@ sealed partial class PointerFlow
             if (method.IsStatic && method.ReturnOnly && builder.Accesses.All(a => !a.Write || a.Pointer.Root == temp.Root)
                 && type.All(c => char.IsAsciiLetterOrDigit(c) || "_<>, *".Contains(c)))
             {
+                transfer=new(copy.Site,Address(global),type);
                 var label = "global_" + global[2..];
                 code = $"{type} {name}()\n{{\n    {type} result;\n    result = {label};\n    return result;\n}}";
             }

@@ -1,4 +1,5 @@
 using static Wire;
+using R = B2R2.FrontEnd.Intel.Register;
 using Block = ControlFlow.Block;
 using Psychokinesis.Engine;
 sealed partial class Decompiler
@@ -14,21 +15,21 @@ sealed partial class Decompiler
            !blocks.TryGetValue(start, out var init) || init.Next is not [var done] || done != resume ||
            init.Body.Count < 4 || init.Body[^1].Native().Op != "JMP" || gate.Body.Count != 4 ||
            b.Body[^1].Native().Op is not ("JG" or "JNLE") || b.Body[^2].Native() is not { Op: "CMP", Args: [{ BaseReg: "rip", Bits: 32 } guard, { Text: "eax" }] } ||
-           gate.Body[0].Native() is not { Op: "LEA", Args: [{ Text: "rcx" }, var enter] } || enter.Text != guard.Text ||
+           gate.Body[0].Native() is not { Op: "LEA", Args: [{ Text: "rcx" }, var enter] } || b.Body[^2].Rip(guard) is not ulong guardVa || gate.Body[0].Rip(enter) != guardVa ||
            !gate.Body[1].IsCall || gate.Body[1].Target is not ulong header ||
            gate.Body[2].Native() is not { Op: "CMP", Args: [var same, { Kind: "imm", Displacement: -1 or 4294967295 }] } ||
-           same.Text != guard.Text || gate.Body[3].Native().Op is not ("JNZ" or "JNE") ||
-           init.Body[^3].Native() is not { Op: "LEA", Args: [{ Text: "rcx" }, var leave] } || leave.Text != guard.Text ||
+           gate.Body[2].Rip(same) != guardVa || gate.Body[3].Native().Op is not ("JNZ" or "JNE") ||
+           init.Body[^3].Native() is not { Op: "LEA", Args: [{ Text: "rcx" }, var leave] } || init.Body[^3].Rip(leave) != guardVa ||
            !init.Body[^2].IsCall || init.Body[^2].Target is not ulong footer || footer == header) return false;
-        var gs = b.Body.FindLastIndex(x => x.Text.Contains("[GS:0x58]") && x.Native().Args is [{ Text: "rax" }, _]);
-        if (gs < 1 || b.Body[^3].Native() is not { Op: "MOV", Args: [{ Text: "eax" }, { Text: "rcx + rax" or "rax + rcx" }] } ||
-           b.Body[^4].Native() is not { Op: "MOV", Args: [{ Text: "rax" }, { Text: "rax + r8 * 8" }] } ||
+        var gs = b.Body.FindLastIndex(x => x.ReadsTls() && x.Native().Args is [{ Text: "rax" }, _]);
+        if (gs < 1 || b.Body[^3].Native() is not { Op: "MOV", Args: [{ Text: "eax" }, { Scale: 1, Displacement: 0, Register: R.RCX, Index: R.RAX } or { Scale: 1, Displacement: 0, Register: R.RAX, Index: R.RCX }] } ||
+           b.Body[^4].Native() is not { Op: "MOV", Args: [{ Text: "rax" }, { Register: R.RAX, Index: R.R8, Scale: 8, Displacement: 0 }] } ||
            b.Body[^5].Native() is not { Op: "MOV", Args: [{ Text: "ecx" }, { Kind: "imm" } offset] } ||
            gs >= b.Body.Count - 5) return false;
         var index = b.Body.FindLastIndex(gs, x => x.Native() is { Op: "MOV", Args: [{ Text: "r8d" }, { BaseReg: "rip", Bits: 32 }] });
         if (index < 0 || b.Body.Skip(index + 1).Take(b.Body.Count - index - 6).Any(x => x != b.Body[gs] &&
             x.Native() is not { Op: "MOV", Args: [{ Text: "rbp" or "rbx" or "rsi" or "rdi" or "r14" }, { Text: "rcx" or "rdx" }] })) return false;
-        if (!readable.Epoch(header, footer, offset.Displacement, b.Body[index].Native().Args[1].Text)) return false;
+        if (!readable.Epoch(header, footer, offset.Displacement, b.Body[index].Rip(b.Body[index].Native().Args[1])!.Value)) return false;
         readable.StaticCalls(init);
         var prefix = b.Body.Take(b.Body.Count - 5).Where(x => x != b.Body[gs] && x != b.Body[index]).ToList();
         if (prefix.Count > 0) Body(new Block(b.Start, prefix, []), 1, true);
@@ -84,14 +85,14 @@ sealed partial class Readable
             catch (Exception e) when (e is VmStop or InvalidOperationException or OverflowException) { }
         }
     }
-    public bool Epoch(ulong header, ulong footer, long offset, string tlsIndex)
+    public bool Epoch(ulong header, ulong footer, long offset, ulong tlsIndex)
     {
         bool Matches(ulong va, bool publish)
         {
             var body = ControlFlow.Discover(image, new() { ["va"] = Hex(va), ["limit"] = 64 }, token, ceiling: image.FunctionRange(va)?.End)
                 .Blocks.SelectMany(b => b.Body).ToArray();
-            return body.Any(i => i.Text.Contains("[GS:0x58]")) &&
-                body.Any(i => i.Native() is { Op: "MOV", Args: [_, { BaseReg: "rip" } ptr] } && ptr.Text == tlsIndex) &&
+            return body.Any(i => i.ReadsTls()) &&
+                body.Any(i => i.Native() is { Op: "MOV", Args: [_, { BaseReg: "rip" } ptr] } && i.Rip(ptr) == tlsIndex) &&
                 body.Any(i => i.Native() is { Op: "MOV", Args: [{ Text: "rbx" }, { Text: "rcx" }] }) &&
                 body.Any(i => i.Native() is { Op: "MOV", Args: [_, { Kind: "imm" } n] } && n.Displacement == offset) &&
                 body.Any(i => i.Native() is { Args: [{ Text: "rbx", Kind: "mem", Bits: 32 }, var rhs] } op &&

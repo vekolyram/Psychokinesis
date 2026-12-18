@@ -3,11 +3,11 @@
 sealed partial class StatementTree
 {
     abstract record Stmt(ulong Pc);
-    record If(ulong Site, Hir Condition, List<Stmt> Yes, List<Stmt> No) : Stmt(Site);
+    record If(ulong Site, Hir Condition, List<Stmt> Yes, List<Stmt> No, bool Inverted = false) : Stmt(Site);
     record Loop(ulong Site, List<Stmt> Body) : Stmt(Site)
     {
         public Hir? Test;
-        public string? Update,Range;
+        public string? Update, Range;
         public ulong Tail;
     }
     record Branch(ulong Site, Hir Test, string Yes, string No) : Stmt(Site);
@@ -21,10 +21,10 @@ sealed partial class StatementTree
     List<Stmt> Current => parents.TryPeek(out var p) ? p : root;
     public void Store(ulong pc, string dest, Hir value) => Current.Add(new Assign(pc, new Hir.Atom(dest), value));
     public void Call(ulong pc, Hir call) => Current.Add(new Invoke(pc, call));
-    public void Split(ulong pc, string condition, string yes, string no) => Current.Add(new Branch(pc, new Hir.Atom(condition, 1), yes, no));
-    public void BeginIf(ulong pc, string test)
+    public void Split(ulong pc, Hir condition, string yes, string no) => Current.Add(new Branch(pc, condition, yes, no));
+    public void BeginIf(ulong pc, Hir test, bool inverted = false)
     {
-        var node = new If(pc, new Hir.Atom(test, 1), [], []);
+        var node = new If(pc, test, [], [], inverted);
         Current.Add(node);
         parents.Push(node.Yes);
     }
@@ -40,70 +40,54 @@ sealed partial class StatementTree
         Current.Add(node);
         parents.Push(node.Body);
     }
-    public void EndLoop(ulong pc, string test,string? update=null,string? range=null)
+    public void EndLoop(ulong pc, Hir test, string? update = null, string? range = null)
     {
         End();
         var node = (Loop)Current[^1];
-        node.Test = new Hir.Atom(test, 1);
+        node.Test = test;
         node.Tail = pc;
-        node.Update=update;node.Range=range;
+        node.Update = update; node.Range = range;
     }
-    public void Add(ulong pc, string text)
+    record ExitLoop(ulong Site) : Stmt(Site);
+    record Declaration(ulong Site, string Type, string Name, bool Inferred) : Stmt(Site);
+    record Mark(ulong Site, string Name) : Stmt(Site);
+    record Release(ulong Site, ulong Target, string Argument, bool Guarded) : Stmt(Site);
+    record Native(ulong Site, string Display) : Stmt(Site);
+    public void Add(ulong pc, string text) => Current.Add(new Raw(pc, text));
+    public void Declare(ulong pc, string type, string name, bool inferred) => Current.Add(new Declaration(pc, type, name, inferred));
+    public void Break(ulong pc) => Current.Add(new ExitLoop(pc));
+    public void Label(ulong pc, string name) => Current.Add(new Mark(pc, name));
+    public void Goto(ulong pc, string name) => Current.Add(new Jump(pc, name));
+    public void Machine(Readable view, ulong pc, string display)
     {
-        if (text == "return;") Current.Add(new Return(pc, null));
-        else if (text.StartsWith("return ") && text.EndsWith(';')) Current.Add(new Return(pc, new Hir.Atom(text[7..^1])));
-        else if (text.StartsWith("goto ") && text.EndsWith(';')) Current.Add(new Jump(pc, text[5..^1]));
-        else if (text.EndsWith(';') && text.IndexOf(" = ", StringComparison.Ordinal) is int n && n > 0 && !text.StartsWith("asm("))
-            Current.Add(new Assign(pc, new Hir.Atom(text[..n]), new Hir.Atom(text[(n + 3)..^1])));
-        else if (text.EndsWith(");") && !text.StartsWith("asm(")) Current.Add(new Invoke(pc, new Hir.Atom(text[..^1])));
-        else Current.Add(new Raw(pc, text));
+        if (view.BooleanWrites.TryGetValue(pc, out var assignment))
+            Store(pc, assignment.Symbol, new Hir.Boolean(assignment.Value));
+        else if (view.Releases.TryGetValue(pc, out var target) && view.Discarded(pc) && view.Bindings.GetValueOrDefault(pc) is ["rcx", ..])
+            Current.Add(new Release(pc, target, "rcx", false));
+        else Current.Add(new Native(pc, display));
     }
-    public void Emit(Action<ulong, int, string> line,Readable? analysis)
+    public void Emit(Action<ulong, int, string> line, Readable? analysis)
     {
         if (parents.Count != 0) throw new InvalidOperationException("Unclosed HIR block");
-        // Suppress frame scaffolding only when no expression still uses the machine SP.
-        bool NeedsSp(List<Stmt> body) => body.Any(s => s switch
-        {
-            StaticInit init=>NeedsSp(init.Body),
-            If b => b.Condition.Emit().Contains("rsp") || NeedsSp(b.Yes) || NeedsSp(b.No),
-            Loop l => l.Test!.Emit().Contains("rsp") || NeedsSp(l.Body),
-            Assign a when a.Target.Emit() == "auto rsp" => false,
-            Assign a => a.Target.Emit().Contains("rsp") || a.Value.Emit().Contains("rsp"),
-            Return r => r.Result?.Emit().Contains("rsp") == true,
-            Invoke c => c.Call.Emit().Contains("rsp"),
-            Branch b => b.Test.Emit().Contains("rsp"),
-            Raw r => r.Text.Contains("rsp", StringComparison.OrdinalIgnoreCase),
-            _ => false
-        });
-        if (!NeedsSp(root)) root.RemoveAll(s => s is Assign a && a.Target.Emit() == "auto rsp");
-        // Fold a terminal SETcc into its bool return, after frame cleanup.
+        if (analysis?.FrameSetup is ulong frame && !analysis.RequiresStackPointer())
+            root.RemoveAll(s => s is Native && s.Pc == frame);
         void Simplify(List<Stmt> body)
         {
             for (int i = 0; i < body.Count; i++)
             {
                 if (body[i] is If branch) { Simplify(branch.Yes); Simplify(branch.No); }
                 if (body[i] is Loop loop) Simplify(loop.Body);
-                if(i+1<body.Count && body[i] is Jump j && body[i+1] is Raw target && target.Text==j.Destination+":")
-                {body.RemoveAt(i--);continue;}
-                if(body[i] is If {Yes:[Assign move,Raw free],No:[]} guarded &&
-                   move.Target.Emit()=="rcx" && guarded.Condition.Emit()==$"!({move.Value.Emit()} == 0)" &&
-                   free.Text.StartsWith("release_storage(rcx); /* inferred:"))
-                    body[i]=free with {Text=free.Text.Replace("release_storage(rcx)",$"release_if_nonnull({move.Value.Emit()})")};
-                if(body[i] is If {Yes:[Raw cleanup],No:[]} guard &&
-                   guard.Condition.Emit()=="!(rcx == 0)" &&
-                   cleanup.Text.StartsWith("release_storage(rcx); /* inferred:"))
-                    body[i]=cleanup with {Text=cleanup.Text.Replace("release_storage(rcx)","release_if_nonnull(rcx)")};
-
-                if (i + 1 >= body.Count || body[i] is not Assign a || a.Target.Emit() != "al" ||
-                   body[i + 1] is not Return r || r.Result?.Emit() != "al != 0") continue;
-                var value = a.Value.Emit();
-                if (!value.EndsWith(" ? 1 : 0")) continue;
-                body[i] = new Return(r.Pc, new Hir.Atom(value[..^8], 1));
-                body.RemoveAt(i + 1);
+                if (i + 1 < body.Count && body[i] is Jump jump && body[i + 1] is Mark mark && jump.Destination == mark.Name)
+                { body.RemoveAt(i--); continue; }
+                if (analysis == null || body[i] is not If { Inverted: true, No: [] } guard) continue;
+                if (guard.Yes is [Release release] && analysis.IsZeroGuard(guard.Pc, B2R2.FrontEnd.Intel.Register.RCX))
+                    body[i] = release with { Guarded = true };
+                else if (guard.Yes is [Native copy, Release free] && analysis.MoveToReceiver(copy.Pc, guard.Pc) is { } src)
+                    body[i] = free with { Guarded = true, Argument = src };
             }
         }
         Simplify(root);
-        if(analysis?.Advanced==true)Recover(analysis);
+        if (analysis?.Advanced == true) Recover(analysis);
         void Visit(List<Stmt> body, int depth)
         {
             foreach (var s in body)
@@ -112,23 +96,23 @@ sealed partial class StatementTree
                 switch (s)
                 {
                     case StaticInit init:
-                        line(pc,depth,$"static_once({init.Guard}) {{ /* inferred MSVC: sub_{init.Header:x}, sub_{init.Footer:x} */");
-                        Visit(init.Body,depth+1);
-                        line(pc,depth,"}");
+                        line(pc, depth, $"static_once({init.Guard}) {{ /* inferred MSVC: sub_{init.Header:x}, sub_{init.Footer:x} */");
+                        Visit(init.Body, depth + 1);
+                        line(pc, depth, "}");
                         break;
                     case Scope region:
-                        line(pc,depth,"{ /* RAII: "+region.Name+" (inferred) */");
-                        Visit(region.Body,depth+1);
-                        line(region.End,depth,"} /* "+region.Cleanup+" */");
+                        line(pc, depth, "{ /* RAII: " + region.Name + " (inferred) */");
+                        Visit(region.Body, depth + 1);
+                        line(region.End, depth, "} /* " + region.Cleanup + " */");
                         break;
                     case Branch branch: line(pc, depth, $"if ({branch.Test.Emit()}) {branch.Yes} else {branch.No}"); break;
                     case If b:
-                        if(b.Condition is Hir.Select {Yes:Hir.Predicate {Op:"||"} alternatives} select)
+                        if (b.Condition is Hir.Select { Yes: Hir.Predicate { Op: HirOp.Either } alternatives } select)
                         {
-                            line(pc,depth,$"if (({select.Test.Emit()})");
-                            line(pc,depth+1,$"? ({alternatives.Left.Emit()} ||");
-                            line(pc,depth+2,alternatives.Right.Emit()+")");
-                            line(pc,depth+1,$": {select.No.Emit()}) {{");
+                            line(pc, depth, $"if (({select.Test.Emit()})");
+                            line(pc, depth + 1, $"? ({alternatives.Left.Emit()} ||");
+                            line(pc, depth + 2, alternatives.Right.Emit() + ")");
+                            line(pc, depth + 1, $": {select.No.Emit()}) {{");
                         }
                         else line(pc, depth, $"if ({b.Condition.Emit()}) {{");
                         Visit(b.Yes, depth + 1);
@@ -136,15 +120,20 @@ sealed partial class StatementTree
                         line(pc, depth, "}");
                         break;
                     case Loop l:
-                        line(pc, depth, l.Range!=null?$"for ({l.Range}) {{":l.Update==null?"do {":$"for (; {l.Test!.Emit()}; {l.Update}) {{");
+                        line(pc, depth, l.Range != null ? $"for ({l.Range}) {{" : l.Update == null ? "do {" : $"for (; {l.Test!.Emit()}; {l.Update}) {{");
                         Visit(l.Body, depth + 1);
-                        line(l.Tail, depth, l.Update==null?$"}} while ({l.Test!.Emit()});":"}");
+                        line(l.Tail, depth, l.Update == null ? $"}} while ({l.Test!.Emit()});" : "}");
                         break;
                     case Return r: line(pc, depth, r.Result == null ? "return;" : "return " + r.Result.Emit() + ";"); break;
                     case Assign a: line(pc, depth, a.Target.Emit() + " = " + a.Value.Emit() + ";"); break;
                     case Invoke c: line(pc, depth, c.Call.Emit() + ";"); break;
                     case Jump j: line(pc, depth, "goto " + j.Destination + ";"); break;
-                    case Raw x: line(pc, x.Text.EndsWith(':') ? 0 : depth, x.Text); break;
+                    case Raw x: line(pc, depth, x.Text); break;
+                    case Native n: line(pc, depth, n.Display); break;
+                    case ExitLoop: line(pc, depth, "break;"); break;
+                    case Mark mark: line(pc, 0, mark.Name + ":"); break;
+                    case Declaration d: line(pc, depth, d.Type + " " + d.Name + ";" + (d.Inferred ? " /* inferred */" : "")); break;
+                    case Release r: line(pc, depth, $"{(r.Guarded ? "release_if_nonnull" : "release_storage")}({r.Argument}); /* inferred: sub_{r.Target:x} */"); break;
                 }
             }
         }

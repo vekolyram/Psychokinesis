@@ -286,6 +286,7 @@ sealed class Session(string root) : IDisposable
             case "ue_vslot": return new {slots=Plugin().ResolveSlot(p.S("type"),p.N("index",0,8192,0))};
             case "vtable_query": return Get<Image>(id).Vtables(p);
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct, TraceState()));
+            case "hir": return SliceResult(HirGraph.Render(image,p,ct));
             case "ssa": return SliceResult(Ssa.Render(image, p, p["jmap"] != null ? Plugin() : null, TraceState(), ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));
             case "function_flow": return SliceResult(new PointerFlow(image, p["jmap"] != null ? Plugin() : null, p, ct).Trace(cursor, limit));
@@ -339,6 +340,18 @@ sealed class Session(string root) : IDisposable
             case "snapshot_fork":
                 var fork = Get<Snapshot>(id).State.Fork();
                 return Summary(Add(imgId, fork), fork);
+            case "symbol_edit": return Get<Image>(id).EditSymbol(p);
+            case "symbol_list": return Get<Image>(id).Edits(p);
+            case "memory_dump": return MemoryCommands.Read(image,View(),p,Pages);
+            case "memory_write":
+            {
+                var forked=Mutable().Fork();
+                var answer=MemoryCommands.Patch(image,forked,p,()=>Pages()+forked.Pages.Count);
+                resources[id]=new(imgId,forked);
+                return answer;
+            }
+            case "trace_up": return image.TraceUp(resource.Data is Image?null:View(),p,ct);
+            case "vm_dependencies": return image.Dependencies(View(),p,ct);
             case "memory_read":
                 return Show(new Memory(image, View(), Pages).Read(p.A("address"), 8 * p.N("size", 4, 8)))!;
             case "memory_patch":

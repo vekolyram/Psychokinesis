@@ -6,7 +6,7 @@ using static Ssa;
 // enclosing address ranges: mutually exclusive paths may reuse a variable.
 sealed partial class Readable
 {
-    readonly List<string> registerLocals = [];
+    readonly List<(string Type,string Name)> registerLocals = [];
     readonly List<object> webs = [];
     readonly Dictionary<ulong, Dictionary<string, string>> renames = [];
     public string Rename(ulong pc, string text)
@@ -15,6 +15,7 @@ sealed partial class Readable
         return System.Text.RegularExpressions.Regex.Replace(text, @"""[^""]*""|\b[a-z][a-z0-9]*\b",
             m => names.GetValueOrDefault(m.Value, m.Value));
     }
+    readonly HashSet<ulong> cursorSites=[];
     public bool Induction(ulong header, ulong update, string reg, ulong initCompare) =>
         a.Phis.Any(p => p.Block == header && p.Name == Reg(reg) && p.Incoming.Count == 2 &&
             p.Incoming.ContainsValue(Def(update, p.Name)) && p.Incoming.ContainsValue(Id(initCompare, reg)) &&
@@ -26,6 +27,7 @@ sealed partial class Readable
         var code = graph.Blocks.SelectMany(b => b.Body).ToArray();
         var joins = a.Phis.Where(p => p.Name is "RAX" or "RBX" or "RCX" or "RDX" or "RSI" or "RDI" or "RBP" or
             "R8" or "R9" or "R10" or "R11" or "R12" or "R13" or "R14" or "R15").ToArray();
+        var joinIds=joins.Select(p=>p.Id).ToHashSet();
         var ids = joins.SelectMany(p => p.Incoming.Values.Append(p.Id)).ToHashSet();
         var points = LivePoints.Compute(graph, a, joins, ids, token);
         var groups = ids.ToDictionary(x => x, x => new HashSet<string> { x });
@@ -39,7 +41,7 @@ sealed partial class Readable
         foreach (var group in groups.Values.Distinct().Take(96))
         {
             var phi = joins.First(p => group.Contains(p.Id));
-            var writes = group.Where(id => !id.Contains(".phi_")).ToArray();
+            var writes = group.Where(id => !joinIds.Contains(id)).ToArray();
             if (writes.Length == 0 || writes.Any(id => !defs.TryGetValue(id, out var d) || d.IsCall ||
                 Lines.GetValueOrDefault(d.Address) == "" || d.Native() is not { Plain: true, Args: [{ Kind: "reg", Bits: 32 or 64 }, ..] })) continue;
             var dests = writes.Select(id => defs[id].Native().Args[0]).ToArray();
@@ -75,10 +77,11 @@ sealed partial class Readable
             }
             if (!ok || sites.Count == 0) continue;
             string name = (step ? "cursor_" : "value_" + reg + "_") + phi.Block.ToString("x");
-            registerLocals.Add($"u{dests[0].Bits} {name};");
+            registerLocals.Add(($"u{dests[0].Bits}",name));
             webs.Add(new { name, definitions = writes.Length, livePoints = occupied.Count, phis = group.Count - writes.Length });
             foreach (var site in sites)
             {
+                if(step)cursorSites.Add(site);
                 if (!renames.TryGetValue(site, out var map)) renames[site] = map = [];
                 map[reg] = name;
                 if (dests[0].Bits == 32) map[phi.Name.ToLowerInvariant()] = name;
@@ -88,7 +91,7 @@ sealed partial class Readable
         foreach (var c in code.Where(i => i.IsCall && i.Target.HasValue && renames.ContainsKey(i.Address)))
         {
             ulong pc = c.Address;
-            if (!lowered.TryGetValue(pc, out var node) || node.Value is not Hir.Call call || !call.Name.StartsWith("sub_")) continue;
+            if (!lowered.TryGetValue(pc, out var node) || node.Value is not Hir.Call call || c.Target is not ulong dest || !Anonymous(dest)) continue;
             var actual = Bindings[pc].ToList();
             while (actual.Count < Abi.Length && renames[pc].TryGetValue(Abi[actual.Count].ToLowerInvariant(), out var arg)) actual.Add(arg);
             if (actual.Count == Bindings[pc].Length) continue;

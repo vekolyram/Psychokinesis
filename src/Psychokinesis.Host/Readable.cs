@@ -63,7 +63,7 @@ sealed partial class Readable
     readonly bool specialize;
     public readonly Prototype? Signature;
     public readonly Dictionary<ulong, string> Lines = [];
-    public readonly Dictionary<ulong, string> Conditions = [];
+    public readonly Dictionary<ulong, Hir> Conditions = [];
     readonly Dictionary<string, ulong> copies = [];
     readonly HashSet<(ulong Site, string Id)> substituted = [];
     readonly Dictionary<string, string> inherited = [];
@@ -71,7 +71,7 @@ sealed partial class Readable
     readonly Dictionary<ulong, (string? Destination, Hir Value)> lowered = [];
     public void Lower(StatementTree tree, ulong pc, string fallback)
     {
-        if (!lowered.TryGetValue(pc, out var node)) tree.Add(pc, fallback);
+        if (!lowered.TryGetValue(pc, out var node)) tree.Machine(this,pc,fallback);
         else if (node.Destination == null) tree.Call(pc, node.Value);
         else tree.Store(pc, node.Destination, node.Value);
     }
@@ -84,23 +84,16 @@ sealed partial class Readable
     readonly Dictionary<string, int> realUses = [];
     readonly List<object> ancestry = [];
     readonly ExecutionProfile? observedProfile;
-    public IEnumerable<string> Locals
+    public IEnumerable<(string Type,string Name,bool Inferred)> Locals()
     {
-        get
-        {
-            foreach(var local in registerLocals)yield return local;
-            foreach(var name in boolLocals)yield return "bool "+name+";";
-            foreach (var (va, name) in objects.Addresses)
-                yield return $"/* VM object: {objects.Types[va]} {name[1..]} @ {Hex(va)} */";
-            foreach(var declaration in aggregateDeclarations)yield return declaration;
-            foreach (var declaration in a.Stack!.Declarations(Lines))
-            {
-                var slot = declaration.Split(' ')[1].TrimEnd(';');
-                if(aggregated.Contains(slot))continue;
-                yield return inferred.TryGetValue(slot, out var type) ? $"{type} {slot}; /* inferred */" : declaration;
-            }
-        }
+        foreach(var local in registerLocals)yield return (local.Type,local.Name,false);
+        foreach(var name in boolLocals)yield return ("bool",name,false);
+        foreach(var name in aggregated)
+            if(inferred.TryGetValue(name,out var t))yield return(t,name,true);
+        foreach(var (type,name) in a.Stack!.Declarations(Lines))
+            if(!aggregated.Contains(name))yield return (inferred.GetValueOrDefault(name,type),name,inferred.ContainsKey(name));
     }
+    public IEnumerable<string> ObjectNotes=>objects.Addresses.Select(x=>$"/* VM object: {objects.Types[x.Key]} {x.Value[1..]} @ {Hex(x.Key)} */");
     readonly Dictionary<string, Hir> stored = [];
     int forwarded;
     readonly Jmap? ue;
@@ -121,7 +114,7 @@ sealed partial class Readable
         forwarded,
         memory = a.Stack!.Report(a, steps),
         regions = Regions.Report,
-        fingerprints,rewrites=Rewrites,webs,objectsOnStack=stackObjects,raii=raiiFacts,summaries,coalesced=boolLocals,
+        dependencies=IR.Dependencies(image,Regions).Take(24),fingerprints,rewrites=Rewrites,variables=Symbols(),webs,objectsOnStack=stackObjects,raii=raiiFacts,summaries,coalesced=boolLocals,
         ancestry,
         inferred,
         inherited,
@@ -157,7 +150,7 @@ sealed partial class Readable
             return op.Bits == 64 || x == "0" ? x : $"u{op.Bits}({x})";
         }
         if (op.Kind != "mem") return op.Text;
-        if(op.BaseReg=="rsp" && op.Indexed==false && a.Stack?.At(pc) is {} temp && inferred.GetValueOrDefault(temp)=="FString")return temp+".Data";
+        if(op.BaseReg=="rsp" && op.Indexed==false && a.Stack?.At(pc) is {} temp && LocalDisplayType(temp,inferred.GetValueOrDefault(temp,""))=="FString")return temp+".Data";
         if (op.BaseReg == "rsp" && a.Stack?.At(pc) is string slot) return slot;
         var key = Id(pc, op.BaseReg);
         if (!op.Indexed && op.Displacement == 0 && args.GetValueOrDefault(key) is { Pointer: true } p && p.Size * 8 == op.Bits)
@@ -167,21 +160,19 @@ sealed partial class Readable
             if(op.Displacement==8 && op.Bits==32)return text+"->Num";
             if(op.Displacement==0 && op.Bits==64)return text+"->Data";
         }
-        var address = op.Text;
-        if (op.BaseReg.Length > 0 && address.StartsWith(op.BaseReg) && expr.TryGetValue(key, out var baseExpr))
-            address = baseExpr + address[op.BaseReg.Length..];
+        var address = op.RenderAddress(expr.GetValueOrDefault(key,op.BaseReg));
         return $"u{op.Bits}[{address}]";
     }
-    string? Test(Instruction i, string op)
+    Hir? Test(Instruction i, B2R2.FrontEnd.Intel.Opcode op)
     {
-        var v = i.Native();
-        if (!v.Plain || v.Op is not ("CMP" or "TEST") || v.Args is not [var left, var right]) return null;
-        var x = Value(i.Address, left);
-        var y = Value(i.Address, right);
-        if (v.Op == "TEST") { if (x != y) x = $"({x} & {y})"; y = "0"; }
-        else if (left.Kind == "reg" && right.Kind == "imm" && args.GetValueOrDefault(Id(i.Address, left.Text)) is { } arg && arg.Size * 8 == left.Bits)
-            y = arg.Enum?.GetValueOrDefault(right.Displacement) ?? y;
-        return op switch { "JZ" or "JE" => $"{x} == {y}", "JNZ" or "JNE" => $"{x} != {y}", _ => null };
+        var v=IR[i.Address].Instruction;
+        if(Hir.RelationOf(op) is not (Relation.Eq or Relation.Ne))return null;
+        return Hir.Condition(v,op,x=>{
+            if(x.Tag!=OperandClass.Constant)return new Hir.Atom(Value(i.Address,x),x.Bits);
+            if(v.Args[0] is {Tag:OperandClass.Register} left && args.GetValueOrDefault(Id(i.Address,left.Text)) is {} arg &&
+               arg.Size*8==left.Bits && arg.Enum?.GetValueOrDefault(x.Displacement) is {} name)return new Hir.Atom(name,x.Bits);
+            return new Hir.Integer(x.Displacement,x.Bits,x.Displacement is <0 or >=10);
+        });
     }
     public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, Jmap? plugin, bool inlineSmall, int cost, ObjectFacts facts, CancellationToken ct)
     {
@@ -197,10 +188,16 @@ sealed partial class Readable
         Regions = new(graph, ct);
         if (signature != null) image.Remember(graph.Entry, signature.Name);
         modeled = modeledSites;
+        entryVa=graph.Entry;
+        hasAliases=image.HasEdits(entryVa);
+        if(hasAliases)signature??=UserPrototype();
+        if(signature!=null)signature=signature with {Args=signature.Args.Select(ApplyType).ToArray()};
+        if(image.Override(entryVa,"$function")?.Type is {} resultType)signature=ApplyResult(signature,resultType);
         Signature = signature;
         specialize = only;
         steps = profile?.Steps.ToLookup(s => s.Site);
         a = Analyze(image, graph, ct, conservativeCalls: true);
+        IR=new(graph,a);
         var code = graph.Blocks.SelectMany(b => b.Body).ToArray();
         foreach (var i in code)
             foreach (var w in a.Effects[i.Address].Writes) defs[Def(i.Address, w)] = i;
@@ -362,6 +359,7 @@ sealed partial class Readable
                     saves.Any(s => Math.Abs(m.Displacement - size - pushes.Count * 8 - s.Offset) < 8)) return;
         }
         foreach (var pc in hide.Concat(ends)) Lines[pc] = "";
+        FrameSetup=begin;
         Lines[begin] = $"auto rsp = stack_frame({Hex((ulong)size)}, saved: {pushes.Count + saves.Count});";
         folded += hide.Count + ends.Count;
     }
@@ -466,18 +464,18 @@ sealed partial class Readable
         if (i.Target is ulong va)
         {
             var names = image.KnownNames(va).Concat(image.ExportName(va) is string export ? new[] { export } : Array.Empty<string>()).Concat(ue?.Candidates(va) ?? []).Distinct().Take(2).ToArray();
-            if (names.Length == 1) name = string.Join("::", names[0].Split('.').Last().Split(':', StringSplitOptions.RemoveEmptyEntries).Select(PointerFlow.Identifier));
-            if (names.Length == 0 && image.CanInline && ue != null && summaries.Count < 32 && prefixes.ContainsKey(va))
+            if(image.Override(va,"$function")?.Name is {} custom)name=custom;
+            else if (names.Length == 1) name = string.Join("::", names[0].Split('.').Last().Split(':', StringSplitOptions.RemoveEmptyEntries).Select(PointerFlow.Identifier));
+            if (image.Override(va,"$function")?.Name==null && names.Length == 0 && image.CanInline && ue != null && summaries.Count < 32 && prefixes.ContainsKey(va))
             {
                 try { leaf = Hir.Leaf(image, va, actual.FirstOrDefault() ?? "rcx"); }
                 catch (Exception e) when (e is VmStop or InvalidOperationException or OverflowException) { }
                 if (leaf != null) summaries.Add(new { site = Hex(pc), target = Hex(va), leaf.Kind, leaf.Instructions, budget, cost = leaf.Value.Cost, expression = leaf.Value.Emit(), inlined = inline && leaf.Value.Cost <= budget });
             }
         }
-        if (i.Target is ulong ctor && actual.Count >= 2 && a.Stack!.Origins.ContainsKey(actual[0].TrimStart('&')) && actual[0].StartsWith('&') && actual[1].StartsWith("L\"") &&
-            name.StartsWith("sub_") && summaries.Count < 32 && ObjectFacts.StringBuilder(image, ctor, token))
+        if (i.Target is ulong ctor && actual.Count >= 2 && Arg(pc,0) is {Kind:InputKind.StackAddress,Id:{} receiverSlot} && Arg(pc,1).Kind==InputKind.Literal && LocalDisplayType(receiverSlot,"FString")=="FString" && Anonymous(ctor) && summaries.Count < 32 && ObjectFacts.StringBuilder(image, ctor, token))
         {
-            inferred[actual[0][1..]] = "FString";
+            inferred[receiverSlot] = "FString";
             image.RecordLifetime(ctor,"FString::init",pc);
             summaries.Add(new { site = Hex(pc), target = Hex(ctor), kind = "inferred UTF16 constructor", receiver = actual[0] });
             name = "FString::init";
@@ -497,9 +495,9 @@ sealed partial class Readable
             Lines[pc] = $"{name}({string.Join(", ", actual)});";
             return;
         }
-        if (objects.CopySite == pc && actual.Count >= 2 && actual[0] == "&resultBuffer" && actual[1].StartsWith("&global_"))
+        if (objects.CopySite == pc && values[0]==objects.CopyDestination && values[1]==objects.CopySource)
         {
-            Lines[pc] = $"resultBuffer = {actual[1][1..]}; /* copy via {name} */";
+            Lines[pc] = $"resultBuffer = global_{objects.CopySource:x}; /* copy via {name} */";
             Folds[pc] = "returned destination";
             return;
         }
@@ -537,9 +535,10 @@ sealed partial class Readable
             Lines[pc] = sig.Result == "bool" ? $"return {x} != 0;" : $"return {x};";
         }
         if (!v.Plain || a.Effects[pc].Opaque) return;
-        if (v is { Op: "LEA", Args: [{ Kind: "reg", Bits: 64 } d, { BaseReg: "rip", Indexed: false } ptr] } && Literal(Address(ptr.Text)) is string literal)
+        if (v is { Op: "LEA", Args: [{ Kind: "reg", Bits: 64 } d, { BaseReg: "rip", Indexed: false } ptr] } && i.Rip(ptr) is ulong literalAddress && Literal(literalAddress) is string literal)
         {
             var output = Def(pc, Reg(d.Text));
+            literalSites.Add(pc);
             expr[output] = literal;
             copies[output] = pc;
             Lines[pc] = $"{d.Text} = {literal};";
@@ -562,24 +561,24 @@ sealed partial class Readable
             Lines[pc] = "";
             folded++;
         }
-        if (specialize && k + 1 < body.Count && body[k + 1].Conditional && Test(i, body[k + 1].Native().Op) is { } predicate)
+        if (specialize && k + 1 < body.Count && body[k + 1].Conditional && Test(i, body[k + 1].Native().Opcode) is { } predicate)
         {
             var branch = body[k + 1];
             var next = Same(steps![branch.Address].Select(s => (ulong?)s.Next));
-            if (next.HasValue) Predicates[branch.Address] = predicate + " is " + (next == branch.Target ? "true" : "false") + "; ";
+            if (next.HasValue) Predicates[branch.Address] = predicate.Emit() + " is " + (next == branch.Target ? "true" : "false") + "; ";
         }
-        if (k + 1 < body.Count && Test(i, body[k + 1].Native().Op) is { } test)
+        if (k + 1 < body.Count && Test(i, body[k + 1].Native().Opcode) is { } test)
         {
             Conditions[body[k + 1].Address] = test;
             if (v.Args is [{ Kind: "reg" } reg, var other] && (other.Kind == "imm" || other.Text == reg.Text) && defs.GetValueOrDefault(Id(pc, reg.Text))?.IsCall == true) substituted.Add((pc, Id(pc, reg.Text)));
         }
         if (k + 3 < body.Count && v is { Op: "XOR", Args: [{ Text: "eax" }, { Text: "eax" }] } &&
             body[k + 2].Native() is { Plain: true, Op: "SETZ" or "SETNZ" or "SETE" or "SETNE", Args: [{ Text: "al" }] } set &&
-            !a.Uses[body[k + 1].Address].Contains(Def(pc, "RAX")) && Test(body[k + 1], "J" + set.Op[3..]) is string pred && body[k + 3].Native() is { Plain: true, Op: "MOV", Args: [{ Kind: "mem", Bits: 32 } store, { Text: "eax" }] } &&
+            !a.Uses[body[k + 1].Address].Contains(Def(pc, "RAX")) && Test(body[k + 1], set.Opcode) is {} pred && body[k + 3].Native() is { Plain: true, Op: "MOV", Args: [{ Kind: "mem", Bits: 32 } store, { Text: "eax" }] } &&
             store.BaseReg != "rax" && !store.Indexed && k + 5 == body.Count && body[k + 4].IsReturn && Signature?.ReturnBytes == 0)
         {
             Lines[pc] = Lines[body[k + 1].Address] = Lines[body[k + 2].Address] = "";
-            var select = new Hir.Select(new Hir.Atom(pred, 1), new Hir.Atom("1", 32), new Hir.Atom("0", 32));
+            var select = new Hir.Select(pred, new Hir.Integer(1, 32), new Hir.Integer(0, 32));
             lowered[body[k + 3].Address] = (Value(body[k + 3].Address, store), select);
             Lines[body[k + 3].Address] = $"{Value(body[k + 3].Address, store)} = {select.Emit()};";
             folded += 3;
@@ -590,6 +589,7 @@ sealed partial class Readable
         {
             var member="&self->"+PointerFlow.Identifier(field.Name);
             var key=Def(pc,Reg(receiver.Text));
+            memberSites.Add(pc);
             expr[key]=member;
             Lines[pc]=$"{receiver.Text} = {member};";
             copies[key]=pc;

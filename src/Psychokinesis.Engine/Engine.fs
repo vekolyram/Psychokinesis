@@ -145,39 +145,81 @@ module private Eval =
     | _ -> invalidOp "UnsupportedExpression"
 
 // Typed decode for the function view. No disassembly parsing or LowUIR lift.
+type OperandClass = Unknown=0 | Register=1 | Constant=2 | Memory=3
+
+module private OperandPrint =
+  open B2R2.FrontEnd.Intel
+  let private names = System.Enum.GetValues<Register>() |> Seq.distinct |> Seq.map (fun r -> r, r.ToString().ToLowerInvariant()) |> dict
+  let reg (r:Register) = names[r]
+  let number (v:int64) = if v < 0L then $"-0x{-v:x}" else $"0x{v:x}"
+
+// The graph stores only typed decoder data. Compatibility views format on
+// demand for consumers which still use the old presentation API.
 type OperandView =
-  { Kind: string; Text: string; Bits: int; Indexed: bool
-    BaseReg: string; Displacement: int64 }
-type NativeView = { Op: string; Width: int; Args: OperandView[]; Plain: bool }
+  { Tag: OperandClass
+    Bits: int
+    Register: System.Nullable<B2R2.FrontEnd.Intel.Register>
+    Index: System.Nullable<B2R2.FrontEnd.Intel.Register>
+    Scale: int
+    Displacement: int64
+    NextPc: uint64 }
+  member x.Indexed = x.Index.HasValue
+  member x.Kind =
+    match x.Tag with
+    | OperandClass.Register -> "reg"
+    | OperandClass.Constant -> "imm"
+    | OperandClass.Memory -> "mem"
+    | _ -> "other"
+  member x.BaseReg =
+    if x.Tag = OperandClass.Memory && x.Register.HasValue then OperandPrint.reg x.Register.Value else ""
+  member x.RenderAddress(baseName:string) =
+    let mutable address = baseName
+    let mutable delta = x.Displacement
+    if x.Register.HasValue && x.Register.Value = B2R2.FrontEnd.Intel.Register.RIP then
+      address <- $"0x{x.NextPc + uint64 delta:x}"
+      delta <- 0L
+    if x.Indexed then
+      if address <> "" then address <- address + " + "
+      address <- address + OperandPrint.reg x.Index.Value
+      if x.Scale > 1 then address <- address + $" * {x.Scale}"
+    if address = "" then address <- OperandPrint.number delta
+    elif delta < 0L then address <- address + " - " + OperandPrint.number (-delta)
+    elif delta > 0L then address <- address + " + " + OperandPrint.number delta
+    address
+  member x.Text =
+    match x.Tag with
+    | OperandClass.Register -> OperandPrint.reg x.Register.Value
+    | OperandClass.Constant -> OperandPrint.number x.Displacement
+    | OperandClass.Memory -> x.RenderAddress x.BaseReg
+    | _ -> "?"
+
+type NativeView =
+  { Prefixes: B2R2.FrontEnd.Intel.Prefix
+    Opcode: B2R2.FrontEnd.Intel.Opcode
+    Width: int
+    Args: OperandView[]
+    Plain: bool }
+  member x.Op = x.Opcode.ToString()
 
 module private Native =
   open B2R2.FrontEnd.Intel
-
   let view (i:Instruction) =
-    let reg (r:Register) = r.ToString().ToLowerInvariant()
-    let number (v:int64) = if v < 0L then $"-0x{-v:x}" else $"0x{v:x}"
     let operand = function
-      | OprReg r -> { Kind="reg"; Text=reg r; Bits=int i.MainOperationSize; Indexed=false; BaseReg=""; Displacement=0L }
-      | OprImm(v,t) -> { Kind="imm"; Text=number v; Bits=int t; Indexed=false; BaseReg=""; Displacement=v }
+      | OprReg r ->
+        { Tag=OperandClass.Register; Register=System.Nullable r; Index=System.Nullable()
+          Scale=0; Bits=int i.MainOperationSize; Displacement=0L; NextPc=0UL }
+      | OprImm(v,t) ->
+        { Tag=OperandClass.Constant; Register=System.Nullable(); Index=System.Nullable()
+          Scale=0; Bits=int t; Displacement=v; NextPc=0UL }
       | OprMem(b,idx,disp,t) ->
-        let mutable address = b |> Option.map reg |> Option.defaultValue ""
-        let mutable delta = defaultArg disp 0L
-        if b = Some Register.RIP then
-          address <- $"0x{i.Address + uint64 i.Length + uint64 delta:x}"
-          delta <- 0L
-        match idx with
-        | Some (r,scale) ->
-          if address <> "" then address <- address + " + "
-          address <- address + reg r
-          if int scale > 1 then address <- address + $" * {int scale}"
-        | None -> ()
-        if address = "" then address <- number delta
-        elif delta < 0L then address <- address + " - " + number (-delta)
-        elif delta > 0L then address <- address + " + " + number delta
-        { Kind="mem"; Text=address; Bits=int t; Indexed=idx.IsSome
-          BaseReg=b |> Option.map reg |> Option.defaultValue ""
-          Displacement=defaultArg disp 0L }
-      | _ -> { Kind="other"; Text="?"; Bits=0; Indexed=false; BaseReg=""; Displacement=0L }
+        { Tag=OperandClass.Memory; Register=Option.toNullable b
+          Index=idx |> Option.map fst |> Option.toNullable
+          Scale=idx |> Option.map (snd >> int) |> Option.defaultValue 0
+          Bits=int t; Displacement=defaultArg disp 0L
+          NextPc=if b = Some Register.RIP then i.Address + uint64 i.Length else 0UL }
+      | _ ->
+        { Tag=OperandClass.Unknown; Register=System.Nullable(); Index=System.Nullable()
+          Scale=0; Bits=0; Displacement=0L; NextPc=0UL }
     let args =
       match i.Operands with
       | NoOperand -> [||]
@@ -186,14 +228,15 @@ module private Native =
       | ThreeOperands(a,b,c) -> [|operand a; operand b; operand c|]
       | FourOperands(a,b,c,d) -> [|operand a; operand b; operand c; operand d|]
     let special = i.Prefixes &&& (~~~Prefix.OPSIZE)
-    { Op=string i.Opcode; Width=int i.MainOperationSize; Args=args; Plain=special=Prefix.None }
+    { Prefixes=i.Prefixes; Opcode=i.Opcode; Width=int i.MainOperationSize; Args=args; Plain=special=Prefix.None }
 
 type Instruction(ins:IInstruction, translate:unit -> Stmt[]) =
   let lifted = lazy (
     try translate(), ""
     with ex -> [||],ex.GetType().Name)
   let pseudo = lazy (Instruction.Render(ins, fst lifted.Value))
-  member _.Native() = Native.view (ins :?> Intel.Instruction)
+  let native = lazy (Native.view (ins :?> Intel.Instruction))
+  member _.Native() = native.Value
   member _.IsLifted = lifted.IsValueCreated
   member _.Pseudo() = pseudo.Value
   member _.Address = ins.Address

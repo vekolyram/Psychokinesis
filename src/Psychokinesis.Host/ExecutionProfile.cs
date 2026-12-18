@@ -24,13 +24,13 @@ sealed class ExecutionProfile
         }
         return paths.ToArray();
     }
-    public record Access(int Step, ulong Address, int Bits, bool Write, ulong? Value);
+    public record Access(int Step, ulong Address, int Bits, bool Write, ulong? Value,int Source=0);
     public List<Access> Accesses { get; set; } = [];
     public ulong[]? Inputs { get; set; }
     public void Touch(ulong address, Word word, bool write)
     {
         if (Full || Accesses.Count >= 8192) { Full = true; return; }
-        Accesses.Add(new(Steps.Count, address, word.Bits, write, word.Concrete ? word.Value : null));
+        Accesses.Add(new(Steps.Count, address, word.Bits, write, word.Concrete ? word.Value : null,word.Source));
     }
     public void Rollback() => Accesses.RemoveAll(x => x.Step >= Steps.Count);
     public record Read(ulong Address, int Bits, ulong? Value);

@@ -15,6 +15,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
     PointerFlow.Projection? semantic;
     Dictionary<ulong, CallFact> observations = [];
     Dictionary<ulong, ModuleTransfer> imports = [];
+    Image? source;
     Readable? readable;
     readonly Dictionary<ulong,Slice> expansions=[];
     Prototype? ChildPrototype(ulong va)
@@ -25,9 +26,9 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
         List<NativeArg> args=[];
         for(int k=0;k<actual.Length;k++)
         {
-            var x=actual[k];
-            if(parent.Args.FirstOrDefault(a=>a.Name==x) is {} p)args.Add(p);
-            else if(x.StartsWith('&') && readable.LocalType(x[1..]) is string type)
+            var input=readable.Arg(edges[0].Address,k);
+            if(input.Kind==Readable.InputKind.Parameter && parent.Args.FirstOrDefault(a=>a.Name==input.Id) is {} p)args.Add(p);
+            else if(input is {Kind:Readable.InputKind.StackAddress,Id:{} slot} && readable.LocalType(slot) is string type)
                 args.Add(new("arg"+k,type+"*",type=="FString"?16:1,true));
             else break;
         }
@@ -44,7 +45,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             {
                 ulong dest=call.Target!.Value;
                 if(dest==graph.Entry || !readable.Anonymous(dest) || ChildPrototype(dest) is not {} proto ||
-                    !readable.Lines.GetValueOrDefault(call.Address,"").StartsWith($"sub_{dest:x}("))continue;
+                    !readable.CanExpand(call.Address))continue;
                 Slice child;
                 try{child=Render(image,new JsonObject{["va"]=Hex(dest),["limit"]=160,["readable"]=true,["high_level"]=readable.Advanced},ue,ct,null,proto);}
                 catch(VmStop){continue;}
@@ -69,10 +70,11 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
         var graph = only ? original : ControlFlow.Specialize(original, trace);
         var view = new Decompiler(graph, ue, ct)
         {
+            source=image,
             observations = Summaries.Observations(trace),
             imports = GuestSpace.Observations(trace)
         };
-        if (p["caller"]!=null || p.B("inline_delegate") || p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
+        if (image.HasEdits(start) || p["caller"]!=null || p.B("inline_delegate") || p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
         {
             var signature=inherited;
             if(p["caller"]!=null)
@@ -106,8 +108,8 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
     void Line(ulong pc,int depth,string text)=>tree.Add(pc,text);
     void Print(ulong pc, int depth, string text)
     {
-        if(readable!=null)text=readable.Rename(pc,text);
-        if(expansions.TryGetValue(pc,out var expansion) && text.StartsWith("sub_"))
+        if(readable!=null)text=readable.Display(pc,text);
+        if(expansions.TryGetValue(pc,out var expansion) )
         {
             var child=expansion.Data;
             var split=child.GetProperty("code").GetString()!.Split('\n');
@@ -214,30 +216,8 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
 
     // A comparison can be folded only within the same block.
     // Unsigned and signed ordering must not be interchanged.
-    internal static string? Compare(NativeView previous, string op)
-    {
-        if (!previous.Plain || previous.Args.Length != 2 || previous.Op is not ("CMP" or "TEST")) return null;
-        string a = Value(previous.Args[0]), b = Value(previous.Args[1]);
-        if (previous.Op == "TEST")
-        {
-            if (op is not ("JE" or "JZ" or "JNE" or "JNZ")) return null;
-            if (a != b) a = $"({a} & {b})";
-            b = "0";
-        }
-        return op switch
-        {
-            "JE" or "JZ" => $"{a} == {b}", "JNE" or "JNZ" => $"{a} != {b}",
-            "JB" or "JC" or "JNAE" => $"unsigned({a}) < unsigned({b})",
-            "JNB" or "JNC" or "JAE" => $"unsigned({a}) >= unsigned({b})",
-            "JBE" or "JNA" => $"unsigned({a}) <= unsigned({b})",
-            "JA" or "JNBE" => $"unsigned({a}) > unsigned({b})",
-            "JL" or "JNGE" => $"signed({a}) < signed({b})",
-            "JGE" or "JNL" => $"signed({a}) >= signed({b})",
-            "JLE" or "JNG" => $"signed({a}) <= signed({b})",
-            "JG" or "JNLE" => $"signed({a}) > signed({b})",
-            _ => null
-        };
-    }
+    internal static Hir? Compare(NativeView previous,B2R2.FrontEnd.Intel.Opcode op) =>
+        Hir.Condition(previous,op,x=>x.Tag==OperandClass.Constant?new Hir.Integer(x.Displacement,x.Bits,true):new Hir.Atom(Value(x),x.Bits));
 
     string Call(Instruction ins, NativeView view)
     {
@@ -257,7 +237,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             return $"asm({ins.Text});";
         }
         var names = ue?.Names(va);
-        var name = names?.Count == 1 ? names[0] : $"sub_{va:x}";
+        var name = source?.Override(va,"$function")?.Name ?? (names?.Count == 1 ? names[0] : $"sub_{va:x}");
         return $"call {name}(...);";
     }
 
@@ -289,7 +269,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
         }
         bool branch = last.Branch && !last.IsCall;
         int end = b.Body.Count - (branch ? 1 : 0);
-        string? cond = null, capture = null;
+        Hir? cond = null; string? capture = null;
         int producer = -1;
         if (last.Conditional && last.Target.HasValue && !graph.Choices.ContainsKey(last.Address))
         {
@@ -298,7 +278,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             {
                 var v = views[k];
                 if (v.Plain && v.Op is "MOV" or "MOVZX" or "MOVSX" or "MOVSXD" or "LEA" or "NOP") continue;
-                var test = Compare(v, op);
+                var test = Compare(v, views[^1].Opcode);
                 if (test != null)
                 {
                     producer = k;
@@ -307,19 +287,19 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                     // memory. Capture the predicate where the flags were set.
                     if (k != end - 1)
                     {
-                        cond = $"pred_{b.Body[k].Address:x}";
-                        capture = $"bool {cond} = {test};";
+                        cond = new Hir.Atom($"pred_{b.Body[k].Address:x}",1);
+                        capture = $"bool {cond.Emit()} = {test.Emit()};";
                     }
                 }
                 else if (k == end - 1 && v.Plain && v.Args is [{ Kind: "reg" } dst, ..] &&
                     v.Op is "ADD" or "SUB" or "DEC" or "INC" or "XOR" or "AND" or "OR")
                 {
-                    if (op is "JE" or "JZ") cond = $"{dst.Text} == 0";
-                    if (op is "JNE" or "JNZ") cond = $"{dst.Text} != 0";
+                    if (op is "JE" or "JZ") cond = new Hir.Compare(new Hir.Atom(dst.Text,dst.Bits),Relation.Eq,new Hir.Integer(0,dst.Bits));
+                    if (op is "JNE" or "JNZ") cond = new Hir.Compare(new Hir.Atom(dst.Text,dst.Bits),Relation.Ne,new Hir.Integer(0,dst.Bits));
                 }
                 break;
             }
-            cond ??= $"condition_{op}(flags)";
+            cond ??= new Hir.Atom($"condition_{op}(flags)",1);
         }
         bool loop = !arm && cond != null && last.Target == b.Start;
         if (loop)
@@ -350,17 +330,17 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                 bool move = consumer.Args.Length == 2 && consumer.Op.StartsWith("CMOV", StringComparison.Ordinal);
                 bool set = consumer.Args.Length == 1 && consumer.Op.StartsWith("SET", StringComparison.Ordinal);
                 if (consumer.Plain && (move || set) && (ix + 2 == end ? last.IsReturn : ClearsFlags(views[ix + 2])) &&
-                    Compare(view, "J" + consumer.Op[(move ? 4 : 3)..]) is string condition)
+                    Compare(view, consumer.Opcode) is {} condition)
                 {
                     var dest = Value(consumer.Args[0]);
                     Line(b.Body[++ix].Address, depth, move
-                        ? $"{dest} = select({condition}, {Value(consumer.Args[1])}, {dest});"
-                        : $"{dest} = ({condition}) ? 1 : 0;");
+                        ? $"{dest} = select({condition.Emit()}, {Value(consumer.Args[1])}, {dest});"
+                        : $"{dest} = ({condition.Emit()}) ? 1 : 0;");
                     continue;
                 }
             }
             var text = ins.IsCall ? Call(ins, view) : Statement(ins, view);
-            if (text.Length != 0) Line(ins.Address, depth, text);
+            if(text.Length!=0){if(readable!=null)tree.Machine(readable,ins.Address,text);else Line(ins.Address,depth,text);}
         }
         ulong pc = last.Address;
         if (last.IsReturn) Line(pc, depth, readable?.Lines.GetValueOrDefault(pc) ?? "return;");
@@ -383,9 +363,9 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
         }
         else if(readable!=null && cond!=null && b.Next.Count==2 && TrySharedReturn(b,cond,depth))return;
         else if (readable != null && cond != null && b.Next.Count == 2 && b.Next.All(x => x > b.Start && incoming[x] == 1 && blocks.ContainsKey(x)) &&
-            blocks[b.Next[1]].Body[^1].IsReturn && (cond.Contains(" != ") || cond.Contains(" == ")) && !cond.Contains("unsigned(") && !cond.Contains("signed("))
+            blocks[b.Next[1]].Body[^1].IsReturn && views[^1].Op is ("JZ" or "JE" or "JNZ" or "JNE"))
         {
-            var inverse = cond.Contains(" != ") ? cond.Replace(" != "," == ") : cond.Replace(" == "," != ");
+            var inverse = new Hir.Not(cond);
             nested.Add(b.Next[1]);
             nested.Add(b.Next[0]);
             tree.BeginIf(pc,inverse);
@@ -421,12 +401,13 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             fallback++;
             Line(pc, depth, $"asm({last.Text});");
         }
+        else if(b.Next.Count==1 && blocks.ContainsKey(b.Next[0]))tree.Goto(pc,Label(b.Next[0]));
         else if (b.Next.Count == 1) Line(pc, depth, Go(b.Next[0]));
     }
 
     // Duplicate only a proven constant boolean return after frame removal.
     readonly Dictionary<ulong,int> expanded=[];
-    bool TrySharedReturn(Block b,string cond,int depth)
+    bool TrySharedReturn(Block b,Hir cond,int depth)
     {
         if(readable?.Signature?.Result!="bool" || !blocks.TryGetValue(b.Next[0],out var exit) ||
            !blocks.TryGetValue(b.Next[1],out var next) || incoming[exit.Start]<2 ||
@@ -447,7 +428,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
     }
 
     // A single-entry chain ending at the immediate postdominator.
-    bool TryRegion(Block head,string condition,int depth)
+    bool TryRegion(Block head,Hir condition,int depth)
     {
         for(int arm=0;arm<2;arm++)
         {
@@ -465,8 +446,8 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             }
             if(pc!=join || chain.Count==0)continue;
             var site=head.Body[^1].Address;
-            var test=arm==0?condition:$"!({condition})";
-            tree.BeginIf(site,test);
+            var test=arm==0?condition:new Hir.Not(condition);
+            tree.BeginIf(site,test,arm!=0);
             foreach(var b in chain){nested.Add(b.Start); Body(b,depth+1,true);}
             tree.End();
             readable.Regions.Structured++;
@@ -475,7 +456,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                 nested.Add(join);
                 Body(blocks[join],depth);
             }
-            else Line(site,depth,Go(join));
+            else tree.Goto(site,Label(join));
             return true;
         }
         return false;
@@ -497,7 +478,9 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
         return new
         {
             direct = calls.Where(i => i.Target.HasValue).GroupBy(i => i.Target!.Value)
-                .Select(g => new { target = Hex(g.Key), sites = g.Select(i => Hex(i.Address)) }),
+                .Select(g => image.Override(g.Key,"$function")?.Name is {} name
+                    ? (object)new { target = Hex(g.Key), name, sites = g.Select(i => Hex(i.Address)) }
+                    : new { target = Hex(g.Key), sites = g.Select(i => Hex(i.Address)) }),
             indirect = calls.Where(i => !i.Target.HasValue).Select(i => Hex(i.Address)),
             tailCandidates = tails
         };
@@ -514,14 +497,17 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                 if(readable.InputNote is {} note)Print(b.Start,0,note);
             }
             if (b.Start==graph.Entry && semantic!=null) Print(b.Start,0,"// "+semantic.Name);
-            if (b.Start == graph.Entry && readable?.Signature is {} signature) Print(b.Start,0,signature.Header + " {");
-            if (readable == null || b.Start != graph.Entry || incoming.ContainsKey(b.Start)) Line(b.Start, 0, Label(b.Start) + ":");
+            if (b.Start == graph.Entry && readable?.Header is {} header) Print(b.Start,0,header + " {");
+            if (readable == null || b.Start != graph.Entry || incoming.ContainsKey(b.Start)) tree.Label(b.Start,Label(b.Start));
             if(b.Start==graph.Entry && readable!=null)
-                foreach(var local in readable.Locals)Line(b.Start,1,local);
+                {
+                    foreach(var local in readable.Locals())tree.Declare(b.Start,readable.LocalDisplayType(local.Name,local.Type),local.Name,local.Inferred);
+                    foreach(var note in readable.ObjectNotes)Line(b.Start,1,note);
+                }
             if(!StaticLocal(b))Body(b, 1);
         }
         tree.Emit(Print,readable);
-        if (readable?.Signature != null && blocks.Count != 0) Print(graph.Entry,0,"}");
+        if (readable?.Header != null && blocks.Count != 0) Print(graph.Entry,0,"}");
         var result = Element(new
         {
             entry = Hex(graph.Entry), runtimeEnd = extent.HasValue ? Hex(extent.Value.End) : null,

@@ -48,6 +48,13 @@ sealed class Regions
         dom = Tree(0, prev, next);
         post = Tree(n, next, prev);
     }
+    public bool Dominates(ulong before, ulong after)
+    {
+        int target=index[before];
+        for(int b=index[after];b>=0;b=dom[b])
+            if(b==target)return true;
+        return false;
+    }
     public bool Region(ulong head, ulong arm, ulong join) =>
         index.TryGetValue(join, out var j) && dom[index[arm]] == index[head] && post[index[head]] == j && post[index[arm]] == j;
     public object Report => new { dominators = dom.Count(x => x >= 0), postDominators = post.Count(x => x >= 0), structured = Structured };
