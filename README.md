@@ -293,3 +293,7 @@ readable:true 在 optimization.dependencies 中报告当前图内可写全局量
 vm_dependencies 检查已观测路径上先读后写或从未写入的主映像可写数据。resolve:true 额外扫描候选写入和取址点，默认为关闭。仅适用于 observe:true 的帧及其快照，观察窗口有上限。memory_dump 同时返回 hex 和逐位 knownMask，未知位需单独处理。memory_write 仅允许修改活动帧的可写数据，在写时复制分支上校验整段并提交，失败保留原帧。两条命令单次上限 4096 字节。要从快照修改，先 snapshot_fork。
 
 本节地址仅适用于 2026-12-12 的本地 KARDS 构建。可在 Release 构建后运行 `node tests/interactive.mjs <PE> <jmap>` 复查。仓库不含游戏文件。
+
+### UHT 项目导出
+
+[外部导出插件](plugins/uht-export/README.md) 通过 stdio 复用映像和 jmap 句柄，按原始模块和文件位置组织候选实现、包装器证据及人工复核结果。
