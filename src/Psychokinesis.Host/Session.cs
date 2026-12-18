@@ -286,6 +286,8 @@ sealed class Session(string root) : IDisposable
             case "ue_vslot": return new {slots=Plugin().ResolveSlot(p.S("type"),p.N("index",0,8192,0))};
             case "vtable_query": return Get<Image>(id).Vtables(p);
             case "decompile_function": return SliceResult(Decompiler.Render(image, p, p["jmap"] != null ? Plugin() : null, ct, TraceState()));
+            case "ue_unwrap": return UeLower.Unwrap(image,Plugin(),p,ct);
+            case "ue_lower": return UeLower.Lower(image,Plugin(),p,ct);
             case "hir": return SliceResult(HirGraph.Render(image,p,ct));
             case "ssa": return SliceResult(Ssa.Render(image, p, p["jmap"] != null ? Plugin() : null, TraceState(), ct));
             case "cfg": return SliceResult(ControlFlow.Recover(image, p, p["jmap"] != null ? Plugin() : null, ct));

@@ -1,3 +1,5 @@
+import {summaries,project} from './cpp.mjs';
+const started=performance.now();
 import fs from 'node:fs';
 import path from 'node:path';
 import {scan} from './scan.mjs';
@@ -14,6 +16,9 @@ const {methods,exe,jmap}=read('bindings');
 const {files,methods:current}=scan(root);
 const review=fs.existsSync(path.join(raw,'review.json'))?read('review'):{};
 const views=fs.existsSync(path.join(raw,'views.json'))?read('views'):{};
+const transfers=fs.existsSync(path.join(raw,'transfers.json'))?read('transfers'):{};
+const library=summaries(review,read,methods);
+const projections=[];
 const edits=new Map(),index=[];
 for(const m of methods){
   if(m.status!=='header-only' && ['type','file','start','end','stub'].some(k=>current[m.id]?.[k]!==m[k]))
@@ -34,14 +39,18 @@ for(const m of methods){
   m.view=mode;m.evidence=evidence;m.target=native;m.viewComplete=d.complete;
   const tag='    // PK | '+mode+' | '+m.wrapper+(native?' -> '+native:'')+
     (d.complete?'':' | partial CFG')+' | _analysis/'+evidence+'.json';
-  const code=d.semantic?.code??d.code;
+  const projection=native?project(d,m,text,library):null;
+  if(projection?.ast||projection?.edits.length)projections.push({symbol:m.type,entry:d.entry,reviewed:!!patch,...projection});
+  const transferred=transfers[m.type];
+  if(transferred && (transferred.target!==native||!review[transferred.source]))throw Error('Stale transfer');
+  const code=transferred?transferred.body.split('\n').map(l=>'    '+l).join('\n'):d.semantic?.code??projection?.code??d.code;
   const lines=code.split('\n');
-  if((native || d.semantic?.code) && lines.at(-1)==='}' && (lines[0].endsWith('{') || lines[1]==='{')){
+  if(!transferred && (native || d.semantic?.code) && lines.at(-1)==='}' && (lines[0].endsWith('{') || lines[1]==='{')){
     lines.splice(0,lines[1]==='{'?2:1);
     lines.pop();
   }
   const body=patch?[tag,'    // '+patch.note,...patch.body.split('\n').map(l=>'    '+l)]:
-    [tag,'    // Analysis view only. Original UHT stub remains active.',
+    [tag,transferred?'    // Inferred from '+transferred.source+' via matched HIR. See _analysis/transfers.json.':m.abiWarning?'    // Uncertain ABI or reduced budget. Raw native view only.':'    // Analysis view only. Original UHT stub remains active.',
       '#if 0',...lines.map(l=>'    '+l),'#else',
       text.slice(m.start+1,m.end).trimEnd().replace(/^\r?\n/,'').replace(/\r/g,''),'#endif'];
   if(!edits.has(m.file))edits.set(m.file,[]);
@@ -71,4 +80,5 @@ for(const m of methods){
 fs.writeFileSync(path.join(out,'index.tsv'),'symbol\tview\tfile\texportLine\toriginalLine\twrapper\ttarget\tcomplete\tevidence\tnote\n'+index.join('\n')+'\n');
 const counts=Object.fromEntries(Object.entries(Object.groupBy(methods,m=>m.view??m.status)).map(([k,v])=>[k,v.length]));
 fs.writeFileSync(path.join(out,'summary.json'),JSON.stringify({exe,jmap,counts,partial:methods.filter(m=>m.viewComplete===false).length},null,2));
+fs.writeFileSync(path.join(raw,'cpp.json'),JSON.stringify({projections,renderMs:performance.now()-started,maps:[...library.maps]},null,2));
 console.log(counts);

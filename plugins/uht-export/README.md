@@ -18,3 +18,20 @@ The collector shares one PE and one jmap handle, unloads each result slice and s
 For manual review supply _analysis/review.json keyed by /Script/Module.Class:Method. Each record must include exe and jmap hashes from bindings.json, wrapper, target, note and body. The target must appear in the wrapper's direct calls. Optional evidence selects a JSON basename for an independently recovered target. Only reviewed bodies become active. Optional _analysis/views.json maps symbol paths to alternate evidence basenames, e.g. a semantic projection of the same wrapper. Keep all addresses as hexadecimal strings.
 
 index.tsv records original and exported lines, status, entry points, CFG completeness and evidence. summary.json records totals. Run node tests/uht-export.mjs without arguments for the parser regression alone.
+## Cross-block export
+
+Use a Release build from this revision. To import a trusted previous review and compare the two exports, run from the repository root with Node 22+.
+
+~~~powershell
+node plugins/uht-export/collect.mjs GAME.exe GAME.jmap UHT NEW_OUTPUT PREVIOUS_OUTPUT
+node plugins/uht-export/transfer.mjs GAME.exe GAME.jmap UHT NEW_OUTPUT
+node plugins/uht-export/render.mjs UHT NEW_OUTPUT
+node plugins/uht-export/compare.mjs PREVIOUS_OUTPUT NEW_OUTPUT
+node tests/uht-export.mjs UHT NEW_OUTPUT
+~~~
+
+ue_unwrap examines direct calls dominated by a write to the incoming FFrame code slot. SSA follows register copies and agreeing phi sources. Stack loads identify storage, without assuming stable contents. For instance methods the receiver must originate at incoming RCX. The plugin considers a unique target occurrence found in at most three distinct wrappers. Static methods lack receiver evidence. Hidden results, unsupported signatures and large output can use a raw fallback marked abiWarning. Coverage counts are candidates.
+
+ue_lower supplies typed member and call facts and straight-line HIR for small complete functions. cpp.mjs lowers supported scalar expressions and statements to a typed C++ subset. For larger functions it uses site-specific substitutions and retains unrecognized statements. TArray and FString layout projections are distinct from inferred TMap index helpers. The latter require matching target and map type across at least two reviews. FindIndexByHash denotes pseudocode.
+
+Review import checks hashes and direct edges and registers scoped aliases in the analysis session. Optional transfer compares complete paged instruction streams with normalized branches and resolved RIP operands, requiring a single differing receiver adjustment and matching reflected field types. Transferred bodies remain inactive in the analysis view. Compare checks existing review bodies and computes lexical counts on shared complete native targets only. For the local December 2026 corpus run node tests/ue-lowering.mjs GAME.exe GAME.jmap NEW_OUTPUT.

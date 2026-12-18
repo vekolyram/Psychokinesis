@@ -14,7 +14,7 @@ interface IPseudocodeProvider
 sealed partial class Jmap : IPseudocodeProvider
 {
     public ReflectedMethod? FunctionAt(ulong va) => FunctionAt(va,null);
-    ReflectedMethod? FunctionAt(ulong va, string? path)
+    internal ReflectedMethod? FunctionAt(ulong va, string? path)
     {
         var names = Names(va);
         if (path == null ? names.Count != 1 : !names.Contains(path)) return null;

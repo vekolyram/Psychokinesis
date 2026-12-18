@@ -1,0 +1,34 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {client} from '../plugins/client.mjs';
+import {project} from '../plugins/uht-export/cpp.mjs';
+const [exe,map,out]=process.argv.slice(2);
+const read=file=>JSON.parse(fs.readFileSync(path.join(out,'_analysis',file+'.json'),'utf8'));
+const c=client('.local/test-ue-lower'),call=c.call;
+try{
+  await c.init();
+  const {handle}=await call('image_open',{path:exe});
+  const jmap=(await call('ue_import',{handle,path:map})).handle;
+  const ue_method='/Script/kards.BaseCardObject:CustomName1HasAttribute';
+  const wrapper=(await call('ue_type',{handle:jmap,type:ue_method})).functionVa;
+  const flow=await call('ue_unwrap',{handle,jmap,va:wrapper,ue_method});
+  const edge=flow.edges.find(e=>e.targetVa===read('review')[ue_method].target);
+  assert.ok(edge.crossBlock&&edge.receiver);
+  assert.equal(edge.args[1].kind,'address');
+  await assert.rejects(call('ue_lower',{handle,jmap,va:wrapper,wrapper,ue_method}));
+  const ast=read('cpp').projections;
+  assert.ok(ast.some(x=>x.code.includes('this->Passes.Num() > 0')));
+  assert.ok(ast.some(x=>x.code.includes('FindIndexByHash(edx, *ability)')));
+  assert.ok(ast.some(x=>x.edits.some(e=>e.reviewedCall===edge.targetVa)));
+  const t=read('transfers')['/Script/kards.BaseCardObject:CustomName2HasAttribute'];
+  assert.equal(t.source,ue_method);
+  assert.match(t.body,/customName2\.ToString/);
+  const source='void UTest::Check(bool& result) {';
+  const d=read('candidate-40'),m={name:'Check',start:source.indexOf('{')};
+  const lib={maps:new Set(),names:new Map()};
+  assert.equal(project(d,m,source,lib).ast.body[0].kind,'assign');
+  d.lower.ops[0].plain=false;
+  assert.ok(!project(d,m,source,lib).ast);
+  console.log('PASS wrapper dominance, SSA receiver, typed AST fallback, map semantics and review transfer');
+}finally{await c.close()}
