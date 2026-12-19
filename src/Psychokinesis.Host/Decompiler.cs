@@ -35,21 +35,35 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
         if(args.Count==0)return null;
         return new($"sub_{va:x}","unknown",0,args.ToArray(),parent.Wrapper,parent.OwnerPath,readable.Discarded(edges[0].Address));
     }
-    void Expand(Image image)
+    readonly List<object> trials=[];
+    void Expand(Image image,Dictionary<ulong,int>? unique,int cap)
     {
-        if(readable==null || graph.Count>48 || graph.Exits.Count!=0)return;
+        if(readable==null || (unique==null && graph.Count>48) || graph.Exits.Count!=0)return;
         foreach(var b in graph.Blocks)
         {
-            if(!b.Body[^1].Conditional)continue;
+            if(unique==null && !b.Body[^1].Conditional)continue;
             foreach(var call in b.Body.Where(i=>i.IsCall && i.Target!=null))
             {
                 ulong dest=call.Target!.Value;
+                if(unique!=null && (!unique.ContainsKey(dest) || trials.Count>=8))continue;
                 if(dest==graph.Entry || !readable.Anonymous(dest) || ChildPrototype(dest) is not {} proto ||
                     !readable.CanExpand(call.Address))continue;
                 Slice child;
-                try{child=Render(image,new JsonObject{["va"]=Hex(dest),["limit"]=160,["readable"]=true,["high_level"]=readable.Advanced},ue,ct,null,proto);}
+                try{child=Render(image,new JsonObject{
+                    ["va"]=Hex(dest),["limit"]=unique==null?160:512,["readable"]=true,
+                    ["high_level"]=readable.Advanced,["inline_small"]=unique!=null,
+                    ["inline_cost"]=cap==0?16:cap,["ast"]=ast || unique!=null},ue,ct,null,proto);}
                 catch(VmStop){continue;}
-                if(!child.Data.GetProperty("complete").GetBoolean() || child.Data.GetProperty("instructions").GetInt32()<8 ||
+                if(unique!=null)
+                {
+                    int cost=child.Data.GetProperty("hirCost").GetInt32();
+                    int budget=cap==0?192:cap;
+                    bool accepted=child.Data.GetProperty("complete").GetBoolean() && cost>0 && cost<=budget &&
+                        child.Data.GetProperty("tailCalls").GetArrayLength()==0;
+                    trials.Add(new {site=Hex(call.Address),target=Hex(dest),uniqueDirectSites=unique[dest],cost,budget,accepted});
+                    if(!accepted)continue;
+                }
+                else if(!child.Data.GetProperty("complete").GetBoolean() || child.Data.GetProperty("instructions").GetInt32()<8 ||
                     child.Data.GetProperty("code").GetString()!.Length>6000)continue;
                 expansions[call.Address]=child;
                 return;
@@ -74,7 +88,9 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             observations = Summaries.Observations(trace),
             imports = GuestSpace.Observations(trace)
         };
-        if (image.HasEdits(start) || p["caller"]!=null || p.B("inline_delegate") || p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
+        var unique=p.B("inline_global") && trace==null && ue!=null ? image.UniqueEdges(graph,ct) : null;
+        int cap=p["inline_cost"]==null?0:p.N("inline_cost",10,512);
+        if (unique!=null || image.HasEdits(start) || p["caller"]!=null || p.B("inline_delegate") || p.B("readable") || p.B("inline_small") || only || p["wrapper"] != null)
         {
             var signature=inherited;
             if(p["caller"]!=null)
@@ -88,7 +104,7 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                 signature=parent.ChildPrototype(start)??throw new VmStop("No unique typed call edge");
             }
             else if(p["wrapper"]!=null)signature=(ue ?? throw new VmStop("wrapper requires jmap")).Suggest(image,p.A("wrapper"),start,p["ue_method"]?.GetValue<string>(),ct);
-            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,p.B("inline_small"),p["inline_cost"]==null?0:p.N("inline_cost",10,64),only?ObjectFacts.Infer(image,ue,trace,ct):new(),ct);
+            view.readable = new(image,graph,signature,trace?.Profile is { Full:false } profile ? profile : null,only,[.. view.observations.Keys, .. view.imports.Keys],ue,unique!=null || p.B("inline_small"),cap,only?ObjectFacts.Infer(image,ue,trace,ct):new(),ct,unique);
         }
         if(trace==null && p["high_level"]?.GetValue<bool>()!=false)view.readable?.HighLevel(graph);
         if (p["arg_types"] != null || p.B("semantic")) view.notes = PointerFlow.Notes(image, ue, p, graph, ct);
@@ -98,8 +114,8 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             if(view.semantic is {} hint)
                 foreach(var (site,role) in hint.Roles) view.notes![Address(site)]=role;
         }
-        if(p.B("inline_delegate") && trace==null)view.Expand(image);
         view.ast=p.B("ast");
+        if((unique!=null || p.B("inline_delegate")) && trace==null)view.Expand(image,unique,cap);
         return view.Emit(extent, p.B("calls") ? image : null);
     }
 
@@ -526,11 +542,11 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             endExclusive = Hex(graph.End), instructions = graph.Count, blocks = blocks.Count,
             symbols = ue?.Names(graph.Entry).Take(4),
             calls = callImage == null ? null : Calls(callImage, extent?.Start),
-            expanded=expansions.Keys.Select(Hex),trace = graph.Evidence, optimization = readable?.Report,
+            hirCost=tree.InlineCost, inlineTrials=trials, expanded=expansions.Keys.Select(Hex),trace = graph.Evidence, optimization = readable?.Report,
             semantic,
             code = string.Join('\n', lines), lineVa,
             features = new { induction, loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },
-            ast=ast?tree.Export(graph.Entry,readable):null,
+            ast=ast?tree.Export(graph.Entry,readable,expansions):null,
             aliases=readable?.AliasCount,
             tailCalls=tails.Select(x=>new{site=Hex(x.Key),target=Hex(x.Value)}),
             complete = graph.Exits.Count == 0,

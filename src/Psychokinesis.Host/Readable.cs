@@ -99,6 +99,7 @@ sealed partial class Readable
     readonly Jmap? ue;
     readonly bool inline;
     readonly int inlineCost;
+    readonly Dictionary<ulong,int>? uniqueEdges;
     readonly bool fullStatic;
     public readonly Dictionary<ulong, string> Folds = [];
     public readonly Dictionary<ulong, string> Predicates = [];
@@ -174,7 +175,7 @@ sealed partial class Readable
             return new Hir.Integer(x.Displacement,x.Bits,x.Displacement is <0 or >=10);
         });
     }
-    public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, Jmap? plugin, bool inlineSmall, int cost, ObjectFacts facts, CancellationToken ct)
+    public Readable(Image image, ControlFlow.Graph graph, Prototype? signature, ExecutionProfile? profile, bool only, HashSet<ulong> modeledSites, Jmap? plugin, bool inlineSmall, int cost, ObjectFacts facts, CancellationToken ct, Dictionary<ulong,int>? unique=null)
     {
         this.image = image;
         ue = plugin;
@@ -183,10 +184,11 @@ sealed partial class Readable
         observedProfile = only ? profile : null;
         token = ct;
         inlineCost = cost;
+        uniqueEdges = unique;
         fullStatic=!only && graph.Evidence==null && graph.Exits.Count==0;
         frequency = graph.Blocks.SelectMany(b => b.Body).Where(i => i.IsCall && i.Target.HasValue).CountBy(i => i.Target!.Value).ToDictionary();
         Regions = new(graph, ct);
-        if (signature != null) image.Remember(graph.Entry, signature.Name);
+        if (signature != null && signature.Name != $"sub_{graph.Entry:x}") image.Remember(graph.Entry, signature.Name);
         modeled = modeledSites;
         entryVa=graph.Entry;
         hasAliases=image.HasEdits(entryVa);
@@ -460,6 +462,8 @@ sealed partial class Readable
             else break;
         }
         var budget = inlineCost != 0 ? inlineCost : i.Target is ulong direct && frequency.GetValueOrDefault(direct) == 1 && fullStatic ? 20 : 10;
+        int sites=i.Target is ulong leafTarget ? uniqueEdges?.GetValueOrDefault(leafTarget)??0 : 0;
+        if(uniqueEdges!=null && inlineCost==0)budget=sites==1?192:sites>1?96:budget;
         Hir.Summary? leaf = null;
         if (i.Target is ulong va)
         {
@@ -470,7 +474,9 @@ sealed partial class Readable
             {
                 try { leaf = Hir.Leaf(image, va, actual.FirstOrDefault() ?? "rcx"); }
                 catch (Exception e) when (e is VmStop or InvalidOperationException or OverflowException) { }
-                if (leaf != null) summaries.Add(new { site = Hex(pc), target = Hex(va), leaf.Kind, leaf.Instructions, budget, cost = leaf.Value.Cost, expression = leaf.Value.Emit(), inlined = inline && leaf.Value.Cost <= budget });
+                int? rawCost=leaf?.Value.Cost;
+                if(leaf!=null && inline)leaf=leaf with { Value=Hir.Reduce(leaf.Value) };
+                if (leaf != null) summaries.Add(new { site = Hex(pc), target = Hex(va), rawCost, uniqueDirectSites=sites, leaf.Kind, leaf.Instructions, budget, cost = leaf.Value.Cost, expression = leaf.Value.Emit(), inlined = inline && leaf.Value.Cost <= budget });
             }
         }
         if (i.Target is ulong ctor && actual.Count >= 2 && Arg(pc,0) is {Kind:InputKind.StackAddress,Id:{} receiverSlot} && Arg(pc,1).Kind==InputKind.Literal && LocalDisplayType(receiverSlot,"FString")=="FString" && Anonymous(ctor) && summaries.Count < 32 && ObjectFacts.StringBuilder(image, ctor, token))

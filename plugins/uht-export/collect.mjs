@@ -30,6 +30,12 @@ try{
   await c.init();
   const {handle}=await call('image_open',{path:path.resolve(exe)});
   const jmap=(await call('ue_import',{handle,path:path.resolve(map)})).handle;
+  const inline_global=process.env.PK_INLINE_GLOBAL==='1';
+  if(inline_global && process.env.PK_NATIVE_NAMES){
+    const names=JSON.parse(fs.readFileSync(process.env.PK_NATIVE_NAMES,'utf8'));
+    // Mark protected VAs without losing the sub_ identifiers used for project edges.
+    for(const va of Object.keys(names))await call('symbol_edit',{handle,va,name:'sub_'+va.slice(2)});
+  }
   save('coverage',await call('ue_coverage',{handle:jmap}));
   async function slice(name,args){
     const d=await call(name,{handle,...args});
@@ -96,7 +102,7 @@ try{
       if(!edge && !patch)continue;
       const target=patch?.target??edge.targetVa;
       let d;
-      try{d=await dec(target,{ast:true,wrapper:m.wrapper,ue_method:m.type,readable:true})}
+      try{d=await dec(target,{ast:true,wrapper:m.wrapper,ue_method:m.type,readable:true,inline_global})}
       catch(e){
         if(!/hidden return buffer|Unsupported native ABI|output budget|no direct call/i.test(e.message))throw e;
         m.abiWarning=e.message;

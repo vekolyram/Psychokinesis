@@ -61,7 +61,7 @@ sealed partial class StatementTree
         };
         return new { kind = x.GetType().Name, x.Bits, node };
     }
-    public object Export(ulong entry, Readable? view)
+    public object Export(ulong entry, Readable? view, Dictionary<ulong,Slice> expansions)
     {
         object Visit(Stmt s)
         {
@@ -87,6 +87,8 @@ sealed partial class StatementTree
                 ExitLoop => new { },
                 _ => throw new InvalidOperationException()
             };
+            if(s is Invoke && expansions.TryGetValue(s.Pc,out var frame))
+                return new { kind="InlineFrame", site=Hex(s.Pc), data=new { binding=data, function=frame.Data.GetProperty("ast") } };
             return new { kind = s.GetType().Name, site = Hex(s.Pc), data };
         }
         return new { kind = "Function", entry = Hex(entry), signature = view?.Signature, body = root.Select(Visit) };

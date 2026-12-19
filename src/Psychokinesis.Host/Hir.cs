@@ -37,6 +37,7 @@ abstract record Hir(int Bits)
     }
     public int Cost => this switch
     {
+        Call c => 3 + c.Arguments.Sum(a=>a.Cost),
         Load l => 3 + l.Base.Cost,
         Binary b => 1 + b.Left.Cost + b.Right.Cost,
         Cast c => c.Input.Cost + (c.Bits == c.Input.Bits ? 0 : 1),
@@ -151,6 +152,26 @@ abstract record Hir(int Bits)
         public override string Emit() => Name + "(" + string.Join(", ", Arguments.Select(a => a.Emit())) + ")";
     }
     public record Summary(string Kind, Hir Value, int Instructions);
+    public static Hir Reduce(Hir value)
+    {
+        if (value is not Binary { Right: Integer r } b) return value;
+        var left=Reduce(b.Left);
+        long Wrap(long x)=>b.Bits==32 ? unchecked((int)x) : x;
+        long Combine(long x,long y)=>Wrap(b.Op switch {
+            HirOp.Add=>unchecked(x+y), HirOp.Sub=>unchecked(x-y), HirOp.And=>x&y,
+            HirOp.Or=>x|y, HirOp.Xor=>x^y, _=>throw new InvalidOperationException() });
+        if(left is Integer a)return new Integer(Combine(a.Value,r.Value),b.Bits,true);
+        long k=Wrap(r.Value);
+        if(left is Binary { Right: Integer prev } p && p.Bits==b.Bits &&
+           (p.Op==b.Op || (p.Op is HirOp.Add or HirOp.Sub && b.Op is HirOp.Add or HirOp.Sub)))
+        {
+            k=b.Op is HirOp.Add or HirOp.Sub
+                ? Wrap(unchecked((p.Op==b.Op ? prev.Value : -prev.Value)+k)) : Combine(prev.Value,k);
+            left=p.Left;
+        }
+        if(k==(b.Op==HirOp.And ? -1 : 0))return left;
+        return b with { Left=left, Right=new Integer(k,b.Bits,true) };
+    }
     // A single accumulator, no control transfers or writes outside RAX.
     public static Summary? Leaf(Image image, ulong entry, string arg)
     {
