@@ -3,6 +3,23 @@ using Psychokinesis.Engine;
 // Observations belong to one snapshot lineage. No guest pages or IR objects are retained.
 sealed class ExecutionProfile
 {
+    public object TracePage(int cursor, int limit, bool memory)
+    {
+        static string? Hex(ulong? x) => x is ulong value ? Wire.Hex(value) : null;
+        IEnumerable<object> rows = memory
+            ? Accesses.Where(a => a.Step < Steps.Count).Select(a => (object)new
+            {
+                a.Step, va = Wire.Hex(Steps[a.Step].Site), address = Wire.Hex(a.Address),
+                a.Bits, a.Write, value = Hex(a.Value)
+            })
+            : Steps.Select((s, step) => (object)new
+            {
+                step, va = Wire.Hex(s.Site), nextVa = Wire.Hex(s.Next), s.Modeled,
+                args = s.Args?.Select(Hex), result = Hex(s.Result), s.Written, data = Hex(s.Data)
+            });
+        return new { Full, committed = Steps.Count, memory, rows = Wire.Page(rows, cursor, limit) };
+    }
+
     // Follow committed call intervals; never guess a caller by adjacency.
     public object[] Upstream(ulong site, int depth)
     {

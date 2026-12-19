@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {createHash} from 'node:crypto';
 import {client} from '../client.mjs';
+import {rewriteNativeIds} from './identifiers.mjs';
 
 const [exe,map,base,out,depthArg='1']=process.argv.slice(2);
 const depth=Number(depthArg);
@@ -42,6 +43,15 @@ const manual=json(manualFile);
 const nativeFile=path.join(out,'native-manual.json');
 if(!fs.existsSync(nativeFile))save(nativeFile,'{}\n');
 const native=json(nativeFile);
+const aliasesFile=path.join(out,'native-names.json');
+const aliases=fs.existsSync(aliasesFile)?json(aliasesFile):{};
+const identifiers=new Set();
+for(const [va,a] of Object.entries(aliases)){
+  if(!/^0x[a-f0-9]+$/.test(va)||!/^([A-Za-z]\w*)$/.test(a.name??'')||
+      /^sub_/i.test(a.name)||identifiers.has(a.name)||!a.note||/[\r\n]/.test(a.note))
+    throw Error('Invalid native alias '+va);
+  identifiers.add(a.name);
+}
 const reviews=fs.existsSync(path.join(raw,'review.json'))?json(path.join(raw,'review.json')):{};
 const rows=read(path.join(base,'index.tsv')).trimEnd().split(/\r?\n/).slice(1);
 const grouped=new Map(),nodes=new Map(),queue=[],used=new Set(),tasks=[];
@@ -162,7 +172,7 @@ try{
   }
 }finally{if(c)await c.close()}
 
-for(const va of Object.keys(native))if(!nodes.get(va)?.code)throw Error('Unused native review '+va);
+for(const va of [...Object.keys(native),...Object.keys(aliases)])if(!nodes.get(va)?.code)throw Error('Unused native review '+va);
 const groups=new Map();
 for(const n of queue){
   if(!n.code)continue;
@@ -212,6 +222,8 @@ for(const [file,list] of groups){
   for(const n of list.sort((a,b)=>Number(!!native[b.target])-Number(!!native[a.target])||a.target.localeCompare(b.target))){
     const parents=[...n.parents].map(p=>p.symbol??p.target);
     lines.push('// '+n.target+' | '+(n.complete?'complete CFG':'partial CFG')+' | callers: '+parents.slice(0,4).join(', ')+(parents.length>4?' ...':''));
+    const alias=aliases[n.target];
+    if(alias)lines.push('// sub_'+n.target.slice(2)+(native[n.target]?.note===alias.note?'':' | '+alias.note));
     if(native[n.target])lines.push('// Manual pseudocode | '+native[n.target].note);
     n.line=lines.length+1;
     lines.push(n.signature+' {',...n.code.split('\n'),'}','');
@@ -222,7 +234,8 @@ for(const [file,list] of groups){
 const manifest=path.join(out,'files.json');
 const old=fs.existsSync(manifest)?json(manifest):[];
 for(const f of old)if(!outputs.has(f)&&f.includes('/Private/Native/')&&/\.native\.(cpp|h)$/.test(f))fs.rmSync(path.join(source,safe(f)),{force:true});
-for(const [f,text] of outputs){
+for(const [f,original] of outputs){
+  const text=rewriteNativeIds(original,va=>aliases[va]?.name);
   const dest=path.join(source,f);
   if(!fs.existsSync(dest)||fs.readFileSync(dest,'utf8')!==text)save(dest,text);
 }
@@ -235,11 +248,13 @@ if(!fs.existsSync(workspace))save(workspace,JSON.stringify({
 function tsv(name,header,items){
   save(path.join(out,name+'.tsv'),[header,...items].map(row=>row.map(s=>String(s??'').replace(/[\t\r\n]/g,' ')).join('\t')).join('\n')+'\n');
 }
+tsv('names',['address','original','name','file','line','evidence'],Object.entries(aliases).map(([va,a])=>
+  [va,'sub_'+va.slice(2),a.name,nodes.get(va).file,nodes.get(va).line,a.note]));
 tsv('functions',['symbol','target','file','line','view','evidence'],roots.map(r=>[r.symbol,r.target,r.file,r.line,r.patch?'manual':r.mode,r.evidence]));
 tsv('review-queue',['symbol','target','chars','noise','complete','file','line'],tasks.sort((a,b)=>b.size-a.size).map(r=>[r.symbol,r.target,r.size,r.noise,r.complete,r.file,r.line]));
 tsv('helpers',['target','level','file','line','status','callers','error'],queue.map(n=>[n.target,n.level,n.file,n.line,n.error?'failed':n.file?n.complete?'complete':'partial':'depth-limit',n.parents.size,n.error]));
 tsv('calls',['caller','callerVA','callee','file','line'],queue.flatMap(n=>[...n.parents].map(p=>[p.symbol??p.target,p.target,n.target,n.file,n.line])));
-const stats={depth,roots:roots.length,manual:used.size,nativeManual:Object.keys(native).length,reviewed:roots.filter(r=>r.mode==='reviewed').length,
+const stats={depth,named:identifiers.size,roots:roots.length,manual:used.size,nativeManual:Object.keys(native).length,reviewed:roots.filter(r=>r.mode==='reviewed').length,
   queued:tasks.length,units:groups.size,direct:queue.filter(n=>n.level===1).length,
   directWritten:queue.filter(n=>n.level===1&&n.file).length,written:queue.filter(n=>n.file).length,
   partial:queue.filter(n=>n.file&&!n.complete).length,failed:queue.filter(n=>n.error).length,

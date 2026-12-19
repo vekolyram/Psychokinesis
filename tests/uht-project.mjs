@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import {rewriteNativeIds} from '../plugins/uht-export/identifiers.mjs';
 
 const out=process.argv[2];
 if(!out)throw Error('Supply project directory');
@@ -8,6 +9,12 @@ const read=f=>fs.readFileSync(path.resolve(out,f),'utf8');
 const json=f=>JSON.parse(read(f));
 const table=f=>read(f+'.tsv').replace(/\r?\n$/,'').split(/\r?\n/).slice(1).map(l=>l.split('\t'));
 const stats=json('project.json'),patches=json('manual.json'),native=json('native-manual.json');
+const symbols=new Map(table('names').filter(([addr])=>addr).map(([,original,name])=>[original,name]));
+assert.equal(symbols.size,stats.named);
+const names=new Set(symbols.values());
+const renamed=text=>rewriteNativeIds(text,va=>symbols.get('sub_'+va.slice(2)));
+assert.equal(rewriteNativeIds('sub_AB("sub_ab"); // sub_ab\n/* sub_ab */ xsub_ab',va=>va==='0xab'?'Known':null),
+  'Known("sub_ab"); // sub_ab\n/* sub_ab */ xsub_ab');
 const sources=new Map();
 const lines=f=>{
   if(!sources.has(f))sources.set(f,read('Source/'+f).split(/\r?\n/));
@@ -30,7 +37,7 @@ for(const [name,va,file,line,mode,evidence] of funcs){
   if(mode==='manual'){
     assert.equal(patches[name].target,va);
     assert.ok(lines(file)[+line+1].includes(patches[name].note));
-    const body=patches[name].body.split('\n');
+    const body=renamed(patches[name].body).split('\n');
     assert.deepEqual(lines(file).slice(+line+2,+line+2+body.length).map(s=>s.slice(4)),body);
   }
 }
@@ -40,9 +47,9 @@ for(const [va,level,file,line,status] of helpers){
   if(+level>stats.depth){assert.equal(status,'depth-limit');continue}
   assert.ok(file.endsWith('.native.cpp'),va);
   const sig=lines(file)[+line-1];
-  assert.ok(sig.includes('sub_'+va.slice(2)+'(')&&sig.endsWith(' {'),va);
+  assert.ok(sig.includes(renamed('sub_'+va.slice(2))+'(')&&sig.endsWith(' {'),va);
   assert.ok(lines(file.replace(/\.cpp$/,'.h')).includes(sig.slice(0,-2)+';'));
-  if(native[va])assert.equal(sig,native[va].signature+' {');
+  if(native[va])assert.equal(sig,renamed(native[va].signature)+' {');
 }
 for(const [caller,from,va,file,line] of table('calls')){
   const entry=entries.get(va);
@@ -54,11 +61,16 @@ for(const [caller,from,va,file,line] of table('calls')){
 const defs=new Set();
 for(const file of json('files.json')){
   if(!/\.(h|cpp)$/.test(file))continue;
-  for(const line of lines(file)){
+  const code=rewriteNativeIds(lines(file).join('\n'),va=>{
+    assert.ok(!symbols.has('sub_'+va.slice(2)),file+' still uses '+va);
+  });
+  for(const line of code.split('\n')){
     const include=line.match(/^#include "(.+\.native\.h)"$/);
     if(include)assert.ok(fs.existsSync(path.resolve(out,'Source',path.dirname(file),include[1])),line);
-    const def=line.match(/^\S+ sub_([a-f0-9]+)\(.*\) \{$/);
-    if(def){assert.ok(!defs.has(def[1]));defs.add(def[1])}
+    const def=file.endsWith('.native.cpp')&&line.match(/^.+? (\w+)\(.*\) \{$/);
+    if(def&&(/^(sub_[a-f0-9]+)$/.test(def[1])||names.has(def[1]))){
+      assert.ok(!defs.has(def[1]),def[1]);defs.add(def[1]);
+    }
     if(line.trimStart().startsWith('//'))continue;
     for(const [,addr] of line.replace(/\/\*.*?\*\//g,'').matchAll(/\bsub_([a-f0-9]{5,16})\s*\(/g)){
       const e=entries.get('0x'+addr);

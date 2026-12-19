@@ -352,6 +352,7 @@ sealed class Session(string root) : IDisposable
                 resources[id]=new(imgId,forked);
                 return answer;
             }
+            case "itrace": return (View().Profile ?? throw new VmStop("Need observe:true")).TracePage(cursor, limit, p.B("memory"));
             case "trace_up": return image.TraceUp(resource.Data is Image?null:View(),p,ct);
             case "vm_dependencies": return image.Dependencies(View(),p,ct);
             case "memory_read":

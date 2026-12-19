@@ -274,6 +274,7 @@ F# 解码数据只保存枚举与数值，旧接口按需格式化。HIR 通过�
 - 这些名称和类型是手工标注示例。用 readable:true 查看 optimization.variables，传入原始 id。省略 symbol 可修改函数名及返回类型。缺少 UE 原型时，arg0 到 arg3 依次对应 Windows x64 整数参数寄存器 RCX、RDX、R8、R9，未指定的参数保留 unknown。支持常用整数和指针返回类型。局部类型影响声明和部分对象推断，不会改变 VM 的内存布局。
 - 同一映像最多保留 4096 条标注。它们只影响之后的请求，不回写 PE、jmap、已生成切片或持久化快照。关闭映像会清空标注。clear:true 清除该符号的名字及类型。
 - 映像 trace_up 按层扫描直接 E8 调用，通过 PE runtime function 范围和入口可达 CFG 校验。结果不覆盖所有间接调用、尾调用或缺少运行时函数表的叶函数。partial 表示预算或图覆盖受限。传 observe 帧或快照可查询实际调用栈，省略 va 查看当前栈，带 va 查看最后一次到达该指令时的栈。
+- `itrace` 读取开启 `observe:true` 的帧或快照，按 `step` 返回已提交指令及其下一地址。`modeled:true` 表示该步由模型执行。设置 `memory:true` 时按记录顺序返回内存访问，可通过 `step` 关联指令。两种视图独立使用 `rows.next` 翻页，返回 null 时结束。记录达到容量上限时 `full` 为 true，后续可能缺失。
 
 ### 求值依赖与 VM 内存
 
@@ -284,6 +285,8 @@ readable:true 在 optimization.dependencies 中报告当前图内可写全局量
 {"name":"run","arguments":{"handle":"FRAME","max_steps":35}}
 {"name":"vm_dependencies","arguments":{"handle":"FRAME","resolve":true,"timeout_ms":5000}}
 {"name":"trace_up","arguments":{"handle":"FRAME"}}
+{"name":"itrace","arguments":{"handle":"FRAME","cursor":0,"limit":64}}
+{"name":"itrace","arguments":{"handle":"FRAME","memory":true,"cursor":0,"limit":64}}
 {"name":"snapshot_create","arguments":{"handle":"FRAME"}}
 {"name":"memory_dump","arguments":{"handle":"SNAPSHOT","address":"0x300000","length":16}}
 {"name":"memory_write","arguments":{"handle":"FRAME","address":"0x300000","hex":"01020304"}}

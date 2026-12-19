@@ -53,6 +53,7 @@ Open Recovered.code-workspace. Source mirrors UHT modules and exposes native pse
 
 * manual.json maps reflected paths to {wrapper, target, note, body, calls?}. Use hexadecimal strings from the bindings. Optional calls lists additional direct target VAs verified during manual analysis.
 * native-manual.json maps helper VAs to {signature, note, body}. The signature must retain sub_<hex> and omit the opening brace. Use a body without enclosing braces.
+* native-names.json maps helper VAs to {name, note}. Choose a unique C++ identifier and describe the evidence for the name. The generator substitutes identifiers in declarations, definitions and calls while retaining the original VAs in the overlays, comments and index. See names.tsv for inferred names and their locations.
 * identity.json pins the input hashes. The helper cache is scoped to this project. Use a fresh project for a new binary or to recompute all helper analyses after changing the backend.
 * functions.tsv and helpers.tsv give locations relative to Source. Evidence links are relative to PROJECT. calls.tsv covers references from the raw and edited views, including optional manually supplied edges. review-queue.tsv ranks unreviewed native bodies with at least ten low-level tokens by raw text length.
 

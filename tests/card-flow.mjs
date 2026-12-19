@@ -280,6 +280,23 @@ try{
  assert.equal(run.truncated,false);
  const {handle:trace}=await call('snapshot_create',{handle:frame});
  await call('unload',{handle:frame});
+ const committed=[];
+ let traceCursor=0;
+ do{
+   const page=await call('itrace',{handle:trace,cursor:traceCursor,limit:17});
+   assert.equal(page.full,false);
+   committed.push(...page.rows.items);
+   traceCursor=page.rows.next;
+ }while(traceCursor!=null);
+ assert.equal(committed[0].va,native);
+ for(const [i,step] of committed.entries()){
+   assert.equal(step.step,i);
+   if(i)assert.equal(committed[i-1].nextVa,step.va);
+ }
+ const memoryPage=await call('itrace',{handle:trace,memory:true,limit:64});
+ assert.equal(memoryPage.committed,committed.length);
+ assert.ok(memoryPage.rows.items.length);
+ for(const access of memoryPage.rows.items)assert.equal(committed[access.step].va,access.va);
  const pathView=await slice('decompile_function',{va:copy,trace,observed_only:true,limit:320});
  assert.equal(pathView.optimization.inherited.RDX,source);
  assert.equal(pathView.optimization.inherited.RCX,'0x301000');
