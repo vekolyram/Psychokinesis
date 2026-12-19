@@ -39,3 +39,21 @@ Review import checks hashes and direct edges and registers scoped aliases in the
 ## Function AST
 
 The collector requests `ast: true` for native candidates. Inspect `ast` alongside `code` in each candidate JSON. The tree retains machine-level Native nodes and Raw fallbacks when higher-level recovery is incomplete. A complete CFG does not guarantee a fully typed C++ body. A recovered hidden return keeps the ABI buffer visible. Run `node tests/function-ast.mjs <export-directory>` to check the KARDS export.
+
+## Source project view
+
+After rendering, create a separate reading project. Keep the rendered input available for evidence links.
+
+~~~powershell
+node plugins/uht-export/project.mjs GAME.exe GAME.jmap RENDERED PROJECT 2
+node tests/uht-project.mjs PROJECT
+~~~
+
+Open Recovered.code-workspace. Source mirrors UHT modules and exposes native pseudocode in method bodies. Wrapper-only views remain comments. This output is for reading and navigation, with unknown ABI types and semantic placeholders. Existing reviews take precedence. Edit overlays in PROJECT, since regeneration replaces generated sources.
+
+* manual.json maps reflected paths to {wrapper, target, note, body, calls?}. Use hexadecimal strings from the bindings. Optional calls lists additional direct target VAs verified during manual analysis.
+* native-manual.json maps helper VAs to {signature, note, body}. The signature must retain sub_<hex> and omit the opening brace. Use a body without enclosing braces.
+* identity.json pins the input hashes. The helper cache is scoped to this project. Use a fresh project for a new binary or to recompute all helper analyses after changing the backend.
+* functions.tsv and helpers.tsv give locations relative to Source. Evidence links are relative to PROJECT. calls.tsv covers references from the raw and edited views, including optional manually supplied edges. review-queue.tsv ranks unreviewed native bodies with at least ten low-level tokens by raw text length.
+
+The last argument sets breadth-first expansion depth from 1 (default) to 4. A single image and jmap session serves cache misses. Each slice is unloaded after use. Helpers get one definition per VA. The shortest paths from UHT callers determine file ownership. Shared references use per-module or cross-module files. Unknown indirect targets are outside the index. Depth-limit rows have no body. A failed recovery is recorded separately and sets a nonzero exit status.
