@@ -66,7 +66,7 @@ sealed partial class StatementTree
             Current.Add(new Release(pc, target, "rcx", false));
         else Current.Add(new Native(pc, display));
     }
-    public void Emit(Action<ulong, int, string> line, Readable? analysis)
+    public void Emit(Action<ulong, int, string> line, Readable? analysis,bool structured=false)
     {
         if (parents.Count != 0) throw new InvalidOperationException("Unclosed HIR block");
         if (analysis?.FrameSetup is ulong frame && !analysis.RequiresStackPointer())
@@ -88,6 +88,7 @@ sealed partial class StatementTree
         }
         Simplify(root);
         if (analysis?.Advanced == true) Recover(analysis);
+        if(structured && analysis!=null)Structure(analysis);
         void Visit(List<Stmt> body, int depth)
         {
             foreach (var s in body)
@@ -105,6 +106,7 @@ sealed partial class StatementTree
                         Visit(region.Body, depth + 1);
                         line(region.End, depth, "} /* " + region.Cleanup + " */");
                         break;
+                    case Guard g: line(pc,depth,$"if ({g.Test.Emit()}) {g.Action}");break;
                     case Branch branch: line(pc, depth, $"if ({branch.Test.Emit()}) {branch.Yes} else {branch.No}"); break;
                     case If b:
                         if (b.Condition is Hir.Select { Yes: Hir.Predicate { Op: HirOp.Either } alternatives } select)
@@ -124,6 +126,7 @@ sealed partial class StatementTree
                         Visit(l.Body, depth + 1);
                         line(l.Tail, depth, l.Update == null ? $"}} while ({l.Test!.Emit()});" : "}");
                         break;
+                    case Tail t: line(pc,depth,$"tailcall {t.Name}(...); /* {Wire.Hex(t.Target)} */");break;
                     case Return r: line(pc, depth, r.Result == null ? "return;" : "return " + r.Result.Emit() + ";"); break;
                     case Assign a: line(pc, depth, a.Target.Emit() + " = " + a.Value.Emit() + ";"); break;
                     case Invoke c: line(pc, depth, c.Call.Emit() + ";"); break;

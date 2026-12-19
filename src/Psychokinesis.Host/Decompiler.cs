@@ -99,11 +99,14 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                 foreach(var (site,role) in hint.Roles) view.notes![Address(site)]=role;
         }
         if(p.B("inline_delegate") && trace==null)view.Expand(image);
+        view.ast=p.B("ast");
         return view.Emit(extent, p.B("calls") ? image : null);
     }
 
     static string Label(ulong va) => $"L_{va:x}";
     string Go(ulong va) => blocks.ContainsKey(va) ? $"goto {Label(va)};" : $"exit_to({Hex(va)});";
+    bool ast;
+    readonly Dictionary<ulong,ulong> tails=[];
     readonly StatementTree tree=new();
     void Line(ulong pc,int depth,string text)=>tree.Add(pc,text);
     void Print(ulong pc, int depth, string text)
@@ -343,7 +346,9 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             if(text.Length!=0){if(readable!=null)tree.Machine(readable,ins.Address,text);else Line(ins.Address,depth,text);}
         }
         ulong pc = last.Address;
-        if (last.IsReturn) Line(pc, depth, readable?.Lines.GetValueOrDefault(pc) ?? "return;");
+        if(last.IsReturn && readable?.Signature?.Sret==true)tree.ReturnBuffer(pc);
+        else if(last.IsReturn && ast && readable?.Lines.ContainsKey(pc)!=true)tree.VoidReturn(pc);
+        else if (last.IsReturn) Line(pc, depth, readable?.Lines.GetValueOrDefault(pc) ?? "return;");
         else if (graph.Choices.TryGetValue(pc, out var observed))
         {
             if (readable != null && observed > b.Start && incoming.GetValueOrDefault(observed) == 1 && blocks.TryGetValue(observed,out var successor))
@@ -400,6 +405,12 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
         {
             fallback++;
             Line(pc, depth, $"asm({last.Text});");
+        }
+        else if(ast && b.Next is [var dest] && last.Target==dest && !last.Conditional && !last.IsCall &&
+            last.Native().Op=="JMP" && graph.Exits.GetValueOrDefault(dest)=="outside" &&
+            dest!=graph.Entry && source?.Boundary(dest)=="runtime-entry" && readable?.Balanced(pc)==true){
+            tails[pc]=dest;
+            tree.TailCall(pc,dest,source.LabelAt(dest)??$"sub_{dest:x}");
         }
         else if(b.Next.Count==1 && blocks.ContainsKey(b.Next[0]))tree.Goto(pc,Label(b.Next[0]));
         else if (b.Next.Count == 1) Line(pc, depth, Go(b.Next[0]));
@@ -506,7 +517,8 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
                 }
             if(!StaticLocal(b))Body(b, 1);
         }
-        tree.Emit(Print,readable);
+        if(ast)readable?.PropagateInputs(graph);
+        tree.Emit(Print,readable,ast);
         if (readable?.Header != null && blocks.Count != 0) Print(graph.Entry,0,"}");
         var result = Element(new
         {
@@ -518,10 +530,13 @@ sealed partial class Decompiler(ControlFlow.Graph graph, Jmap? ue, CancellationT
             semantic,
             code = string.Join('\n', lines), lineVa,
             features = new { induction, loops, diamonds, xor, byteXor, vectorXor, zero, shifts, indexedReads, fallback },
+            ast=ast?tree.Export(graph.Entry,readable):null,
+            aliases=readable?.AliasCount,
+            tailCalls=tails.Select(x=>new{site=Hex(x.Key),target=Hex(x.Value)}),
             complete = graph.Exits.Count == 0,
             exits = graph.Exits.Select(x => new { va = Hex(x.Key), reason = x.Value })
         });
-        if (result.GetRawText().Length > 30000)
+        if (result.GetRawText().Length > (ast?524288:30000))
             throw new VmStop("Function exceeds output budget. Lower limit or length.");
         return new("decompile_function", result);
     }

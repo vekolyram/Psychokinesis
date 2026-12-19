@@ -106,7 +106,7 @@ sealed partial class Readable
     int folded, evaluated;
     public object Report => new
     {
-        candidate = Signature?.Header,
+        candidate = Signature?.Header, hiddenResult=Signature?.Sret==true,
         wrapper = Signature?.Wrapper,
         dead = dead.Count,
         folded,

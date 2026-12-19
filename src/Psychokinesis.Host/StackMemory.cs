@@ -4,6 +4,7 @@ using Psychokinesis.Engine;
 // and overlapping widths. Calls and unknown stores define fresh slot versions.
 sealed class StackMemory
 {
+    public readonly HashSet<ulong> Balanced=[];
     public readonly Dictionary<ulong,long> Offsets=[];
     public readonly Dictionary<string,long> Origins=[];
     readonly Dictionary<ulong, string> sites = [];
@@ -41,6 +42,7 @@ sealed class StackMemory
         var todo = new Queue<ulong>();
         todo.Enqueue(g.Entry);
         List<(ulong Pc, long Offset, int Bytes, string Op)> refs = [];
+        HashSet<ulong> balanced=[];
         while (todo.TryDequeue(out var start))
         {
             long sp = offsets[start];
@@ -65,10 +67,12 @@ sealed class StackMemory
                     sp += v.Op == "ADD" ? n.Displacement : -n.Displacement;
                 else if (effects[i.Address].Writes.Contains("RSP")) return;
             }
+            if(sp==0)balanced.Add(b.Body[^1].Address);
             foreach (var target in b.Next.Where(blocks.ContainsKey))
                 if (offsets.TryAdd(target, sp)) todo.Enqueue(target);
                 else if (offsets[target] != sp) return;
         }
+        Balanced.UnionWith(balanced);
         foreach(var r in refs)Offsets[r.Pc]=r.Offset;
         foreach (var group in refs.GroupBy(r => r.Offset).Take(48))
         {

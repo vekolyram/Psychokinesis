@@ -96,11 +96,11 @@ try{
       if(!edge && !patch)continue;
       const target=patch?.target??edge.targetVa;
       let d;
-      try{d=await dec(target,{wrapper:m.wrapper,ue_method:m.type,readable:true})}
+      try{d=await dec(target,{ast:true,wrapper:m.wrapper,ue_method:m.type,readable:true})}
       catch(e){
         if(!/hidden return buffer|Unsupported native ABI|output budget|no direct call/i.test(e.message))throw e;
         m.abiWarning=e.message;
-        d=await dec(target,{readable:true,limit:256});
+        d=await dec(target,{ast:true,readable:true,limit:512});
       }
       const evidence=patch?.evidence??'candidate-'+m.id;
       if(!/^[\w-]+$/.test(evidence))throw Error('Invalid evidence');

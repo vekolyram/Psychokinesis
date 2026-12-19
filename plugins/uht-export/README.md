@@ -35,3 +35,7 @@ ue_unwrap examines direct calls dominated by a write to the incoming FFrame code
 ue_lower supplies typed member and call facts and straight-line HIR for small complete functions. cpp.mjs lowers supported scalar expressions and statements to a typed C++ subset. For larger functions it uses site-specific substitutions and retains unrecognized statements. TArray and FString layout projections are distinct from inferred TMap index helpers. The latter require matching target and map type across at least two reviews. FindIndexByHash denotes pseudocode.
 
 Review import checks hashes and direct edges and registers scoped aliases in the analysis session. Optional transfer compares complete paged instruction streams with normalized branches and resolved RIP operands, requiring a single differing receiver adjustment and matching reflected field types. Transferred bodies remain inactive in the analysis view. Compare checks existing review bodies and computes lexical counts on shared complete native targets only. For the local December 2026 corpus run node tests/ue-lowering.mjs GAME.exe GAME.jmap NEW_OUTPUT.
+
+## Function AST
+
+The collector requests `ast: true` for native candidates. Inspect `ast` alongside `code` in each candidate JSON. The tree retains machine-level Native nodes and Raw fallbacks when higher-level recovery is incomplete. A complete CFG does not guarantee a fully typed C++ body. A recovered hidden return keeps the ABI buffer visible. Run `node tests/function-ast.mjs <export-directory>` to check the KARDS export.

@@ -3,7 +3,7 @@ using static Wire;
 using static PointerFlow;
 
 record NativeArg(string Name, string Type, int Size, bool Pointer, Dictionary<long, string>? Enum = null);
-record Prototype(string Name, string Result, int ReturnBytes, NativeArg[] Args, string Wrapper,string? OwnerPath=null,bool Discarded=false)
+record Prototype(string Name, string Result, int ReturnBytes, NativeArg[] Args, string Wrapper,string? OwnerPath=null,bool Discarded=false,bool Sret=false)
 {
     public string Header => $"{Result} {Name}({string.Join(", ", Args.Select(a => a.Type + " " + a.Name))})";
 }
@@ -24,7 +24,7 @@ sealed partial class Jmap
         List<NativeArg> args = [];
         if (!m.IsStatic) args.Add(new("self", owner + "*", 8, false));
         string result = "void";
-        int bytes = 0;
+        int bytes = 0; bool sret=false;
         if (doc.RootElement.TryGetProperty("properties", out var properties))
             foreach (var a in properties.EnumerateArray())
             {
@@ -37,7 +37,16 @@ sealed partial class Jmap
                 if (type is "Float" or "Double" || Int(a, "array_dim", 1) != 1) throw new VmStop("Unsupported native ABI");
                 if (flags.Contains("CPF_ReturnParm"))
                 {
-                    if (size is not (1 or 2 or 4 or 8) || Str(a, "type") == "StructProperty") throw new VmStop("Possible hidden return buffer");
+                    if (size is not (1 or 2 or 4 or 8) || Str(a, "type") == "StructProperty")
+                    {
+                        if(!UeLower.HiddenBuffer(image,wrapper,target,m.IsStatic,ct))
+                            throw new VmStop("Possible hidden return buffer");
+                        type=System.Text.RegularExpressions.Regex.Replace(path,@"/Script/\w+\.","");
+                        if(!System.Text.RegularExpressions.Regex.IsMatch(type,@"^[\w<>, *]+$"))throw new VmStop("Possible hidden return buffer");
+                        args.Insert(m.IsStatic?0:1,new("resultBuffer",type+"*",size,true));
+                        sret=true;result=type;bytes=-1;
+                        continue;
+                    }
                     result = type;
                     bytes = size;
                     continue;
@@ -53,6 +62,6 @@ sealed partial class Jmap
                 }
                 args.Add(new(Identifier(Str(a, "name")), type + (indirect ? "*" : ""), size, indirect, names));
             }
-        return new(owner + "::" + Identifier(m.Name), result, bytes, args.ToArray(), Hex(wrapper),m.Owner);
+        return new(owner + "::" + Identifier(m.Name), result, bytes, args.ToArray(), Hex(wrapper),m.Owner,Sret:sret);
     }
 }

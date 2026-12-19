@@ -59,6 +59,18 @@ sealed class UeLower
             return memo[id] = new Source(address ? "memberAddress" : "memberLoad", origin.Name, src.Displacement);
         return null;
     }
+    public static bool HiddenBuffer(Image image,ulong wrapper,ulong target,bool isStatic,CancellationToken ct)
+    {
+        var w=new UeLower(image,wrapper,ct);
+        var edges=w.graph.Blocks.SelectMany(b=>b.Body).Where(i=>i.IsCall&&i.Target==target).ToArray();
+        string slot=isStatic?"RCX":"RDX";
+        if(edges is not [var edge] || w.Input(edge.Address,slot) is not {Kind:"address"} ||
+           !isStatic && w.Input(edge.Address,"RCX") is not {Kind:"input",Name:"RCX"})return false;
+        var n=new UeLower(image,target,ct);
+        var exits=n.graph.Blocks.SelectMany(b=>b.Body).Where(i=>i.IsReturn).ToArray();
+        return n.graph.Exits.Count==0 && exits.Length>0 &&
+            exits.All(i=>n.Input(i.Address,"RAX") is {Kind:"input"} result && result.Name==slot);
+    }
     public static object Unwrap(Image image, Jmap ue, JsonObject p, CancellationToken ct)
     {
         ulong va = p.A("va");
