@@ -301,3 +301,7 @@ vm_dependencies 检查已观测路径上先读后写或从未写入的主映像�
 ### UHT 项目导出
 
 [外部导出插件](plugins/uht-export/README.md) 通过 stdio 复用映像和 jmap 句柄，按原始模块和文件位置组织候选实现、包装器证据及人工复核结果。
+
+### UE Blueprint
+
+[离线插件与 MCP 查询](plugins/ue-blueprint/README.md) 从 UE 5.6 包和 jmap 生成带指令偏移的 Kismet 伪代码、CDO、双向调用索引和可达路径。
